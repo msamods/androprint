@@ -8,6 +8,7 @@ printer.env
 
 # Database
 print_server.db
+androprint.db
 
 # Uploads (keep folder only)
 uploads/*

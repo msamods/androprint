@@ -80,6 +80,67 @@ function getLocalIpAddresses() {
   return ips;
 }
 
+function buildSanConfig() {
+  const ips = ['127.0.0.1', ...getLocalIpAddresses()];
+  const uniqueIps = [...new Set(ips)];
+  const dnsNames = ['localhost', 'androprint', 'androprint.local', '*.androprint.local'];
+
+  const altNames = [
+    ...dnsNames.map((d, idx) => `DNS.${idx + 1} = ${d}`),
+    ...uniqueIps.map((ip, idx) => `IP.${idx + 1} = ${ip}`)
+  ].join('\n');
+
+  return `[req]
+default_bits = 2048
+prompt = no
+default_md = sha256
+req_extensions = req_ext
+distinguished_name = dn
+
+[dn]
+C = IN
+ST = Kerala
+L = Calicut
+O = MSA MODS
+OU = AndroPrint Local SSL
+CN = androprint.local
+
+[req_ext]
+subjectAltName = @alt_names
+
+[v3_ext]
+subjectAltName = @alt_names
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+
+[alt_names]
+${altNames}
+`;
+}
+
+function regenerateSSLCertificates(baseDir = __dirname) {
+  const keyPath = path.join(baseDir, 'server.key');
+  const certPath = path.join(baseDir, 'server.cert');
+  const cfgPath = path.join(baseDir, '.openssl-san.cnf');
+
+  try {
+    fs.writeFileSync(cfgPath, buildSanConfig());
+    execSync(
+      `openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -keyout "${keyPath}" -out "${certPath}" -config "${cfgPath}" -extensions v3_ext`,
+      { stdio: 'ignore', timeout: 8000 }
+    );
+    try { fs.unlinkSync(cfgPath); } catch {}
+    return { success: true, keyPath, certPath, created: true, method: 'openssl-san', ips: getLocalIpAddresses() };
+  } catch (err) {
+    try { fs.unlinkSync(cfgPath); } catch {}
+    // Fallback to embedded cert (Android standalone)
+    fs.writeFileSync(keyPath, EMBEDDED_KEY.trim() + '\n');
+    fs.writeFileSync(certPath, EMBEDDED_CERT.trim() + '\n');
+    return { success: true, keyPath, certPath, created: true, method: 'embedded-fallback', note: err.message };
+  }
+}
+
 function ensureSSLCertificates(baseDir = __dirname) {
   const keyPath = path.join(baseDir, 'server.key');
   const certPath = path.join(baseDir, 'server.cert');
@@ -94,28 +155,18 @@ function ensureSSLCertificates(baseDir = __dirname) {
     } catch {}
   }
 
-  console.log("🔒 Setting up high-security local SSL certificate for localhost & LAN...");
-
-  // Write embedded 10-year SAN certificate first (failsafe for Android)
-  try {
-    fs.writeFileSync(keyPath, EMBEDDED_KEY.trim() + '\n');
-    fs.writeFileSync(certPath, EMBEDDED_CERT.trim() + '\n');
-    console.log("✅ 10-year SAN SSL Certificate deployed successfully!");
-    return { success: true, keyPath, certPath, created: true };
-  } catch (err) {
-    console.warn("⚠️ Failed to write cert files:", err.message);
-    return { success: false, error: err.message, keyPath, certPath };
-  }
+  console.log("🔒 Setting up high-security local SSL certificate for localhost, androprint.local & LAN...");
+  return regenerateSSLCertificates(baseDir);
 }
 
 if (require.main === module) {
   const result = ensureSSLCertificates();
   if (result.success) {
-    console.log("Certificate ready for https://localhost:3000");
+    console.log("Certificate ready for https://localhost:3000 and https://androprint.local:3000");
   } else {
     console.error("Certificate generation error:", result.error);
     process.exit(1);
   }
 }
 
-module.exports = { ensureSSLCertificates };
+module.exports = { ensureSSLCertificates, regenerateSSLCertificates, getLocalIpAddresses };

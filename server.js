@@ -66,6 +66,12 @@ const SystemLogger = require("./system_logger");
 const DiagnosticEngine = require("./diagnostics");
 const { ensureSSLCertificates } = require("./generate-ssl");
 const CloudflareManager = require("./cloudflare_manager");
+const AndroPrintDatabase = require("./core/database");
+const APProtocolEngine = require("./core/ap_protocol");
+const NLMDiagnosticsEngine = require("./core/nlm_diagnostics");
+const VirtualPrinterLab = require("./core/virtual_lab");
+const { CloudSocketRelay, MdnsResponder } = require("./core/cloud_socket");
+const mountV1Platform = require("./core/v1_router");
 
 const logger = new SystemLogger(__dirname);
 const diagnostics = new DiagnosticEngine(__dirname, logger);
@@ -253,11 +259,26 @@ function saveClients(clients) {
 function authRequired(req, res, next) {
   if (!ENABLE_AUTH) return next();
 
+  // 1. Support v3.0 Scoped Bearer Token
+  const authHeader = req.headers["authorization"] || "";
+  if (authHeader.startsWith("Bearer ")) {
+    const rawToken = authHeader.slice(7).trim();
+    if (rawToken && apProtocol && db && db.ready) {
+      const client = db.getClientByTokenHash(apProtocol.hashToken(rawToken));
+      if (client) {
+        req.apClient = client;
+        return next();
+      }
+    }
+    return res.status(403).json({ error: "Invalid or revoked Bearer token" });
+  }
+
+  // 2. Legacy v2.0 x-client-id + x-print-key
   const cid = req.headers["x-client-id"];
   const key = req.headers["x-print-key"];
 
   if (!cid || !key) {
-    return res.status(401).json({ error: "Client ID / Print Key missing" });
+    return res.status(401).json({ error: "Client ID / Print Key or Bearer token missing" });
   }
 
   const client = loadClients().find(c => c.id === cid);
@@ -270,7 +291,7 @@ function authRequired(req, res, next) {
     return res.status(403).json({ error: "Invalid Print Key" });
   }
 
-  req.client = client;
+  req.apClient = client;
   next();
 }
 
@@ -869,6 +890,60 @@ app.post("/api/client/delete", (req, res) => {
   saveClients(clients);
   broadcast({ type: "client_update", clients: loadClients() });
   res.json({ success: true });
+});
+
+/* ============ API: CLOUD TUNNEL & REMOTE GATEWAY ============ */
+
+app.get(["/api/cloud", "/api/cloudflare/status"], (req, res) => {
+  try {
+    const status = cloudflare.getStatus();
+    res.json({
+      ...status,
+      serverId: SERVER_ID,
+      port: PORT,
+      activeUrl: status.tunnel?.url || null
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/cloudflare/start", authRequired, async (req, res) => {
+  try {
+    const { mode = "quick", token = null } = req.body;
+    let result;
+    if (mode === "token" && token) {
+      result = await cloudflare.startNamedTunnel(token);
+    } else {
+      result = await cloudflare.startQuickTunnel(PORT, USE_SSL);
+    }
+    broadcast({ type: "cloud_update", tunnel: result });
+    res.json({ success: true, tunnel: result });
+  } catch (err) {
+    logger.error("CLOUD", "Failed to start tunnel: " + err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post(["/api/cloud/disconnect", "/api/cloudflare/stop"], authRequired, (req, res) => {
+  try {
+    cloudflare.stop();
+    broadcast({ type: "cloud_update", tunnel: cloudflare.getStatus().tunnel });
+    res.json({ success: true, message: "Cloud tunnel stopped" });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post(["/api/cloud/register", "/api/cloudflare/manual"], authRequired, (req, res) => {
+  try {
+    const { url, provider = "cloudflare" } = req.body;
+    const tunnel = cloudflare.registerManual(url, provider);
+    broadcast({ type: "cloud_update", tunnel });
+    res.json({ success: true, tunnel });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
 });
 
 /* ============ API: PRINTERS ============ */
@@ -3901,6 +3976,140 @@ app.post("/api/system/update", async (req, res) => {
     latest: "2.0.0"
   });
 });
+
+/* ============ v3.0 UNIVERSAL PLATFORM INITIALIZATION ============ */
+
+const db = new AndroPrintDatabase(__dirname, logger);
+const apProtocol = new APProtocolEngine(db, logger, broadcast);
+const nlmDiagnostics = new NLMDiagnosticsEngine(db, logger, broadcast);
+const virtualLab = new VirtualPrinterLab(db, broadcast);
+const cloudSocket = new CloudSocketRelay(logger);
+const mdnsResponder = new MdnsResponder("androprint.local", logger);
+
+const DEFAULT_V3_SETTINGS = {
+  enableCustomProtocol: process.env.ENABLE_CUSTOM_PROTOCOL === "true",
+  enableMdns: process.env.ENABLE_MDNS !== "false",
+  useSsl: USE_SSL,
+  backendSocketEnabled: Boolean(process.env.BACKEND_SOCKET_URL),
+  backendSocketUrl: process.env.BACKEND_SOCKET_URL || "",
+  backendDeviceToken: process.env.BACKEND_DEVICE_TOKEN || "",
+  healthCheckIntervalMs: 25000
+};
+
+async function executeLocalPrintV3(body = {}) {
+  const targetRole = body.role || body.target || (body.printer && body.printer.role);
+  const rawPrinterId = body.printerId || (body.printer && body.printer.printerId) || "auto";
+  const printer = await resolvePrinterForJob(rawPrinterId, targetRole);
+  if (!printer) {
+    return { success: false, error: "No active printer found or all printers disabled" };
+  }
+  if (printer.is_virtual || printer.connection_type === "virtual") {
+    return virtualLab.simulatePrint(printer, body);
+  }
+  const width = getPrinterPaperMetrics(printer).columns;
+  const htmlSource = body.html || (body.document && body.document.format === "html" ? body.document.data : null);
+  const text = htmlSource
+    ? parseHtmlToEscPos(String(htmlSource), width)
+    : (body.text
+      || (body.document && body.document.data && typeof body.document.data === "string" ? body.document.data : "")
+      || (body.document && body.document.data ? JSON.stringify(body.document.data, null, 2) : ""));
+  await printReceipt(printer, {
+    text,
+    logo: body.logo || null,
+    qr: body.qr || null,
+    barcode: body.barcode || null,
+    drawerKick: Boolean(body.drawerKick),
+    buzzer: Boolean(body.buzzer || body.beep),
+    cut: body.cut !== false,
+    cutMode: body.cutMode || "full",
+    feedLines: body.feedLines !== undefined ? body.feedLines : 2,
+    align: body.align || "left",
+    bold: Boolean(body.bold),
+    underline: Boolean(body.underline)
+  });
+  return { success: true, printerId: printer.id };
+}
+
+async function executeLocalRouteV3(body = {}) {
+  return { success: true, note: "Use /api/print/route for full KOT/BOT split or /api/v1/print/batch", body };
+}
+
+// Handle remote print jobs pushed over persistent Backend WebSocket
+cloudSocket.on("message", async (msg) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "print" || msg.action === "print" || msg.protocol === "AP/1") {
+    const jobId = apProtocol.createJobRecord({
+      jobId: msg.jobId,
+      idempotencyKey: msg.idempotencyKey || null,
+      printerId: msg.printerId || (msg.printer && msg.printer.printerId) || "auto",
+      clientId: msg.clientId || "cloud_socket",
+      documentType: msg.type || "receipt",
+      payload: msg
+    });
+    try {
+      const targetPid = msg.printerId || (msg.printer && msg.printer.printerId) || "auto";
+      const result = await apProtocol.enqueueForPrinter(targetPid, jobId, () => executeLocalPrintV3(msg));
+      cloudSocket.sendJson({
+        protocol: "AP/1",
+        type: "job_ack",
+        jobId,
+        deviceId: SERVER_ID,
+        status: result && result.success !== false ? "COMPLETED" : "FAILED",
+        result
+      });
+    } catch (err) {
+      cloudSocket.sendJson({
+        protocol: "AP/1",
+        type: "job_ack",
+        jobId,
+        deviceId: SERVER_ID,
+        status: "FAILED",
+        error: err.message
+      });
+    }
+  }
+});
+
+mountV1Platform(app, {
+  baseDir: __dirname,
+  db,
+  ap: apProtocol,
+  nlm: nlmDiagnostics,
+  virtualLab,
+  cloudSocket,
+  mdns: mdnsResponder,
+  authRequired,
+  getServerInfo: () => ({
+    serverId: SERVER_ID,
+    port: PORT,
+    useSsl: USE_SSL,
+    uptimeMs: Date.now() - SERVER_START,
+    defaultSettings: DEFAULT_V3_SETTINGS
+  }),
+  executeLocalPrint: executeLocalPrintV3,
+  executeLocalRoute: executeLocalRouteV3,
+  loadPrintersCompat: loadPrinters,
+  savePrintersCompat: savePrinters,
+  broadcast
+});
+
+(async () => {
+  await db.init();
+  virtualLab.ensureDefaultVirtualPrinters();
+  const settings = db.ready ? db.getAllSettings(DEFAULT_V3_SETTINGS) : DEFAULT_V3_SETTINGS;
+  nlmDiagnostics.startHealthMonitor(settings.healthCheckIntervalMs || 25000);
+  if (settings.enableMdns !== false) {
+    mdnsResponder.start();
+  }
+  if (settings.backendSocketEnabled && settings.backendSocketUrl) {
+    cloudSocket.configure({
+      enabled: true,
+      url: settings.backendSocketUrl,
+      deviceId: SERVER_ID,
+      token: settings.backendDeviceToken || ""
+    });
+  }
+})();
 
 /* ============ API JSON 404 & GLOBAL ERROR HANDLER ============ */
 

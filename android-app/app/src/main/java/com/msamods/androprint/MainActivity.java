@@ -3,16 +3,22 @@ package com.msamods.androprint;
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.format.Formatter;
@@ -25,6 +31,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
@@ -34,8 +41,11 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
+import java.util.Set;
 
 /**
  * AndroPrint Main Activity
@@ -101,6 +111,7 @@ public class MainActivity extends AppCompatActivity {
 
         detectWifiIp();
         setupWebView();
+        handleDeepLinkIntent(getIntent());
 
         // Request Notification permission for Android 13+ (API 33+)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -736,6 +747,38 @@ public class MainActivity extends AppCompatActivity {
                 Log.w("AndroPrint", "Battery optimization prompt: " + t.getMessage());
             }
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null || !"androprint".equalsIgnoreCase(data.getScheme())) return;
+        String host = data.getHost() != null ? data.getHost() : "dashboard";
+        String query = data.getEncodedQuery() != null ? "?" + data.getEncodedQuery() : "";
+        String targetPath = "/dashboard.html";
+        if ("printers".equalsIgnoreCase(host)) targetPath = "/printer.html";
+        else if ("jobs".equalsIgnoreCase(host)) targetPath = "/jobs.html";
+        else if ("clients".equalsIgnoreCase(host) || "pair".equalsIgnoreCase(host)) targetPath = "/clients.html";
+        else if ("cloud".equalsIgnoreCase(host)) targetPath = "/cloud.html";
+
+        String proto = (localDashboardUrl != null && localDashboardUrl.startsWith("https")) ? "https" : "http";
+        final String url = proto + "://localhost:" + currentPort + targetPath + query;
+        runOnUiThread(() -> {
+            try {
+                if (webView != null) {
+                    webView.loadUrl(url);
+                }
+            } catch (Throwable t) {
+                Log.w("AndroPrint", "Deep link load error: " + t.getMessage());
+            }
+        });
     }
 
     @Override

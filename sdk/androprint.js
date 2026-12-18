@@ -1,18 +1,15 @@
 /**
- * AndroPrint Client SDK
- * =====================
- * Official Developer SDK for AndroPrint ESC/POS Cloud & Local Print Server
- * 
- * Developed By : MSA MODS x WhatYouWantKerala
- * Website      : https://github.com/msamods/androprint
- * 
+ * AndroPrint Client SDK v3.0.0
+ * ============================
+ * Official Universal SDK for AndroPrint AP/1 Print Platform
+ *
  * Supports:
- * - ⚡ Cloud Pub/Sub via MQTT (Zero Tunnels / Pair Code)
- * - 🔑 Local LAN & Cloudflare Tunnel REST API
- * - 🍳 Multi-Printer Smart Order Routing (KOT, BOT, Bill)
- * - 📄 HTML and PDF to Thermal Receipt conversion
- * - 🧾 Visual Designer Template Rendering
- * - 💵 Hardware triggers (Cash Drawer Kick & Kitchen Buzzer)
+ * - Local LAN HTTP / HTTPS (http://ip:port/api/v1, https://androprint.local:port/v1)
+ * - Cloud MQTT Pub/Sub & Backend Socket Relay
+ * - Built-in Browser Mock Mode (mode: 'mock') for testing without hardware
+ * - Scoped Bearer Token (from QR/Code Pairing) & legacy Client PIN auth
+ * - Idempotency keys, Parallel/Sequential Multi-Printer Batching, NLM Diagnostics
+ * - androprint:// Custom URI parsing
  */
 
 (function (root, factory) {
@@ -26,97 +23,147 @@
 }(typeof self !== 'undefined' ? self : this, function () {
 
   class AndroPrint {
-    /**
-     * Initialize AndroPrint Client
-     * @param {Object} config
-     * @param {string} [config.baseUrl] Local IP (e.g. 'http://192.168.1.100:3000') or Cloudflare URL
-     * @param {string} [config.clientId] POS Client ID (from clients.html)
-     * @param {string} [config.printKey] 4-digit Device PIN / Print Key
-     * @param {string} [config.pairCode] Device Pair Code / Server ID (e.g. 'srv-0f6fecb2')
-     * @param {string} [config.serverId] Alias for pairCode
-     * @param {string} [config.broker] MQTT Broker URL (default: 'mqtt://broker.hivemq.com:1883')
-     * @param {string} [config.topicPrefix] MQTT Topic prefix (default: 'androprint')
-     * @param {string} [config.mode] 'http' | 'mqtt' | 'auto' (default: 'auto')
-     * @param {number} [config.timeout] HTTP Request timeout in ms (default: 10000)
-     */
     constructor(config = {}) {
       this.baseUrl = (config.baseUrl || '').replace(/\/+$/, '');
       this.clientId = config.clientId || 'default';
       this.printKey = config.printKey || config.pin || '';
-      this.pairCode = config.pairCode || config.serverId || '';
+      this.token = config.token || '';
+      this.pairCode = config.pairCode || config.serverId || config.deviceId || '';
       this.broker = config.broker || 'mqtt://broker.hivemq.com:1883';
       this.topicPrefix = config.topicPrefix || 'androprint';
       this.timeout = config.timeout || 10000;
+      this.printerProfile = config.printerProfile || 'thermal-80mm';
       this.mqttClient = null;
+      this._listeners = new Map();
+      this._mockJobs = new Map();
 
-      // Determine communication mode
       if (config.mode) {
         this.mode = config.mode;
       } else if (this.pairCode && !this.baseUrl) {
         this.mode = 'mqtt';
       } else {
-        this.mode = 'http';
+        this.mode = 'auto';
       }
     }
 
-    /* ================= HTTP REQUEST ENGINE ================= */
+    static parseUri(uriString) {
+      try {
+        const parsed = new URL(uriString);
+        if (parsed.protocol !== 'androprint:') return null;
+        const action = parsed.hostname || parsed.pathname.replace(/^\/+/, '');
+        const params = {};
+        for (const [k, v] of parsed.searchParams.entries()) {
+          params[k] = v;
+        }
+        return { scheme: 'androprint', action, params };
+      } catch {
+        return null;
+      }
+    }
+
+    on(event, handler) {
+      if (!this._listeners.has(event)) this._listeners.set(event, new Set());
+      this._listeners.get(event).add(handler);
+      return () => this.off(event, handler);
+    }
+
+    off(event, handler) {
+      const set = this._listeners.get(event);
+      if (set) set.delete(handler);
+    }
+
+    _emit(event, payload) {
+      const set = this._listeners.get(event);
+      if (!set) return;
+      for (const fn of set) {
+        try { fn(payload); } catch {}
+      }
+    }
+
+    async connect() {
+      if (this.mode === 'mock') {
+        this._emit('connected', { mode: 'mock', profile: this.printerProfile });
+        return { success: true, mode: 'mock', status: 'online' };
+      }
+      if (this.baseUrl) {
+        try {
+          const status = await this.getStatus();
+          this._emit('connected', { mode: 'http', status });
+          return { success: true, mode: 'http', status };
+        } catch (err) {
+          if (this.mode === 'auto' && this.pairCode) {
+            await this._getMqttClient();
+            this._emit('connected', { mode: 'mqtt', pairCode: this.pairCode });
+            return { success: true, mode: 'mqtt' };
+          }
+          throw err;
+        }
+      }
+      if (this.pairCode) {
+        await this._getMqttClient();
+        this._emit('connected', { mode: 'mqtt', pairCode: this.pairCode });
+        return { success: true, mode: 'mqtt' };
+      }
+      throw new Error('AndroPrint: baseUrl or pairCode required to connect');
+    }
+
+    async pairWithCode(code, clientName = 'Web POS Client') {
+      const res = await this._request('/api/v1/pair', { code, clientName }, 'POST');
+      if (res && res.token) {
+        this.token = res.token;
+        this.clientId = res.clientId;
+      }
+      return res;
+    }
 
     async _request(endpoint, body = null, method = 'POST') {
       if (!this.baseUrl) {
         throw new Error('AndroPrint: baseUrl is required for HTTP mode (e.g. http://192.168.1.100:3000)');
       }
 
-      const headers = {
-        'Content-Type': 'application/json',
-        'x-client-id': this.clientId,
-        'x-print-key': this.printKey
-      };
+      const headers = { 'Content-Type': 'application/json' };
+      if (this.token) {
+        headers['Authorization'] = `Bearer ${this.token}`;
+      } else {
+        headers['x-client-id'] = this.clientId;
+        headers['x-print-key'] = this.printKey;
+      }
 
-      const options = {
-        method,
-        headers
-      };
-
+      const options = { method, headers };
       if (body && (method === 'POST' || method === 'PUT')) {
         options.body = JSON.stringify(body);
       }
 
       const url = `${this.baseUrl}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timer = null;
+      if (controller) {
+        options.signal = controller.signal;
+        timer = setTimeout(() => controller.abort(), this.timeout);
+      }
 
-      // Universal fetch (works in browser & Node.js 18+)
-      const response = await fetch(url, options);
-      const text = await response.text();
-      let data;
       try {
-        data = JSON.parse(text);
-      } catch {
-        data = { raw: text };
+        const response = await fetch(url, options);
+        const text = await response.text();
+        let data;
+        try { data = JSON.parse(text); } catch { data = { raw: text }; }
+        if (!response.ok) {
+          const errorMsg = data.error || data.message || `HTTP ${response.status}: ${response.statusText}`;
+          throw new Error(`AndroPrint Error: ${errorMsg}`);
+        }
+        return data;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-
-      if (!response.ok) {
-        const errorMsg = data.error || data.message || `HTTP ${response.status}: ${response.statusText}`;
-        throw new Error(`AndroPrint Error: ${errorMsg}`);
-      }
-
-      return data;
     }
 
-    /* ================= MQTT CLIENT ENGINE ================= */
-
     async _getMqttClient() {
-      if (this.mqttClient && this.mqttClient.connected) {
-        return this.mqttClient;
-      }
-
+      if (this.mqttClient && this.mqttClient.connected) return this.mqttClient;
       let mqttLib;
       if (typeof window !== 'undefined' && window.mqtt) {
         mqttLib = window.mqtt;
       } else if (typeof require === 'function') {
-        try {
-          mqttLib = require('mqtt');
-        } catch (e) {
-          throw new Error("AndroPrint: 'mqtt' package is required for MQTT mode. Run: npm install mqtt");
-        }
+        mqttLib = require('mqtt');
       } else {
         throw new Error('AndroPrint: MQTT library not found.');
       }
@@ -127,27 +174,16 @@
           clean: true,
           connectTimeout: 8000
         });
-
-        client.on('connect', () => {
-          this.mqttClient = client;
-          resolve(client);
-        });
-
-        client.on('error', (err) => {
-          reject(new Error(`AndroPrint MQTT Connect Error: ${err.message}`));
-        });
+        client.on('connect', () => { this.mqttClient = client; resolve(client); });
+        client.on('error', (err) => reject(new Error(`AndroPrint MQTT Connect Error: ${err.message}`)));
       });
     }
 
     async _publishMqtt(subTopic, payload) {
-      if (!this.pairCode) {
-        throw new Error('AndroPrint: pairCode (or serverId) is required for MQTT mode.');
-      }
-
+      if (!this.pairCode) throw new Error('AndroPrint: pairCode (or deviceId) is required for MQTT mode.');
       const client = await this._getMqttClient();
       const topic = `${this.topicPrefix}/${this.pairCode}/${subTopic}`;
       const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
-
       return new Promise((resolve, reject) => {
         client.publish(topic, payloadStr, { qos: 1 }, (err) => {
           if (err) return reject(err);
@@ -156,173 +192,132 @@
       });
     }
 
-    /* ================= CORE PRINTING METHODS ================= */
+    async _sendWithAutoFallback(httpEndpoint, mqttSubTopic, payload) {
+      if (this.mode === 'mock') {
+        return this._simulateMockPrint(payload);
+      }
+      if (this.mode === 'mqtt') {
+        return this._publishMqtt(mqttSubTopic, payload);
+      }
+      if (this.mode === 'http') {
+        return this._request(httpEndpoint, payload, 'POST');
+      }
+      // mode === 'auto': prefer LAN HTTP/HTTPS, fallback to MQTT only if baseUrl fails
+      if (this.baseUrl) {
+        try {
+          return await this._request(httpEndpoint, payload, 'POST');
+        } catch (err) {
+          if (this.pairCode) {
+            return this._publishMqtt(mqttSubTopic, payload);
+          }
+          throw err;
+        }
+      }
+      return this._publishMqtt(mqttSubTopic, payload);
+    }
 
-    /**
-     * Dispatch Receipt Print
-     * @param {Object} options
-     * @param {string} [options.text] Receipt text
-     * @param {string} [options.printerId] Target printer ID (or 'auto')
-     * @param {string} [options.role] Printer role ('CASHIER', 'KITCHEN', 'BAR')
-     * @param {Object|string} [options.qr] UPI details { upi: { pa, am, pn } } or raw QR string
-     * @param {Object|string} [options.barcode] Barcode data or { data, type }
-     * @param {boolean} [options.drawerKick] Kick cash drawer on print
-     * @param {boolean} [options.buzzer] Kitchen buzzer acoustic alarm
-     * @param {boolean} [options.cut] Auto-cut paper after receipt
-     * @param {string} [options.cutMode] 'full' or 'partial'
-     * @param {number} [options.feedLines] Line feed count before cutting (default 2)
-     */
+    _simulateMockPrint(payload) {
+      const jobId = 'mock_' + Math.random().toString(16).slice(2, 10);
+      const preview = [
+        '================ MOCK RECEIPT ================',
+        `PROFILE: ${this.printerProfile} | JOB: ${jobId}`,
+        '----------------------------------------------',
+        payload.text || JSON.stringify(payload.data || payload, null, 2),
+        '=============================================='
+      ].join('\n');
+      const result = { success: true, mode: 'mock', jobId, status: 'COMPLETED', preview };
+      this._mockJobs.set(jobId, result);
+      this._emit('mock_print', result);
+      return result;
+    }
+
     async print(options = {}) {
-      if (this.mode === 'mqtt') {
-        return this._publishMqtt('print', options);
-      }
-      return this._request('/print', options);
+      const payload = {
+        protocol: 'AP/1',
+        idempotencyKey: options.idempotencyKey || `idem_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+        ...options
+      };
+      return this._sendWithAutoFallback('/api/v1/print', 'print', payload);
     }
 
-    /**
-     * Smart Multi-Printer Order Routing
-     * Automatically splits items:
-     * - Food -> KITCHEN printer (KOT with buzzer and notes)
-     * - Drinks -> BAR printer (BOT)
-     * - Final Bill -> CASHIER printer (with UPI QR, drawer kick, and full cut)
-     * - Automatic failover to Cashier if kitchen printer is offline!
-     * @param {Object} order
-     */
+    async printToMany({ printers = [], mode = 'parallel', data = {}, text = '', idempotencyKey = null } = {}) {
+      if (this.mode === 'mock') {
+        const results = printers.map((p) => this._simulateMockPrint({ printer: p, data, text }));
+        return { success: true, mode: 'mock', status: 'COMPLETED', results };
+      }
+      return this._request('/api/v1/print/batch', { printers, mode, data, text, idempotencyKey }, 'POST');
+    }
+
     async routeOrder(order = {}) {
-      if (this.mode === 'mqtt') {
-        return this._publishMqtt('route', order);
-      }
-      return this._request('/api/print/route', order);
+      return this._sendWithAutoFallback('/api/print/route', 'route', order);
     }
 
-    /**
-     * HTML-to-Receipt Auto-Converter
-     * Parses HTML tables, headers, and bullet points directly into ESC/POS format
-     * @param {string} html HTML string
-     * @param {Object} [options]
-     */
     async printHtml(html, options = {}) {
       return this._request('/api/print/html', { html, ...options });
     }
 
-    /**
-     * PDF-to-Receipt Auto-Converter
-     * Parses PDF documents into thermal receipt format with word wrap & auto-cut
-     * @param {string} pdfBase64 Base64-encoded PDF string
-     * @param {Object} [options]
-     */
     async printPdf(pdfBase64, options = {}) {
       return this._request('/api/print/pdf', { pdfBase64, ...options });
     }
 
-    /**
-     * Print Visual Designer Template
-     * @param {string|Object} templateIdOrObject Template ID string or full template object
-     * @param {Object} [variables] Key-value variables to interpolate ({ ORDER_ID: '101' })
-     * @param {Object} [options]
-     */
     async printTemplate(templateIdOrObject, variables = {}, options = {}) {
-      const payload = {
-        variables,
-        ...options
-      };
-      if (typeof templateIdOrObject === 'string') {
-        payload.templateId = templateIdOrObject;
-      } else {
-        payload.template = templateIdOrObject;
-      }
+      const payload = { variables, ...options };
+      if (typeof templateIdOrObject === 'string') payload.templateId = templateIdOrObject;
+      else payload.template = templateIdOrObject;
       return this._request('/api/template/render-and-print', payload);
     }
 
-    /* ================= HARDWARE ACTIONS ================= */
-
-    /**
-     * Kick Cash Drawer (Pulse RJ11/RJ12 Pin 2 / Pin 5)
-     * @param {string} [printerId]
-     */
     async kickDrawer(printerId = null) {
-      if (this.mode === 'mqtt') {
-        return this._publishMqtt('print', { printerId, drawerKick: true, cut: false });
-      }
-      return this._request('/api/printer/drawer-kick', { printerId });
+      return this._sendWithAutoFallback('/api/printer/drawer-kick', 'print', { printerId, drawerKick: true, cut: false });
     }
 
-    /**
-     * Sound Kitchen Acoustic Alarm Beep
-     * @param {string} [printerId]
-     * @param {number} [count=2]
-     */
     async soundBuzzer(printerId = null, count = 2) {
-      if (this.mode === 'mqtt') {
-        return this._publishMqtt('print', { printerId, buzzer: true, count, cut: false });
-      }
-      return this._request('/api/printer/buzzer', { printerId, count });
+      return this._sendWithAutoFallback('/api/printer/buzzer', 'print', { printerId, buzzer: true, count, cut: false });
     }
 
-    /**
-     * Dynamic UPI Payment QR Print
-     * @param {string} printerId
-     * @param {Object} upiDetails { pa: 'merchant@upi', pn: 'Store', am: '250.00' }
-     * @param {Object} [options]
-     */
     async printUpi(printerId, upiDetails, options = {}) {
-      return this._request('/api/printer/qr', {
-        printerId,
-        qr: { upi: upiDetails },
-        ...options
-      });
+      return this._request('/api/printer/qr', { printerId, qr: { upi: upiDetails }, ...options });
     }
 
-    /**
-     * Cut Paper
-     * @param {string} printerId
-     * @param {string} [mode='full'] 'full' or 'partial'
-     * @param {number} [feed=3]
-     */
     async cut(printerId, mode = 'full', feed = 3) {
       return this._request('/api/printer/cut', { printerId, mode, feed });
     }
 
-    /* ================= TELEMETRY & MANAGEMENT ================= */
-
-    /**
-     * Get All Configured Printers and Online Status
-     */
     async getPrinters() {
-      return this._request('/api/printers', null, 'GET');
+      return this._request('/api/v1/printers', null, 'GET');
     }
 
-    /**
-     * Auto-Discover Thermal Printers on Local LAN Subnet
-     * @param {string} [subnet] Optional subnet prefix (e.g. '192.168.1')
-     */
     async discoverPrinters(subnet = null) {
-      return this._request('/api/printers/discover', { subnet });
+      return this._request('/api/v1/printers/discover', { subnets: subnet ? [subnet] : null }, 'POST');
     }
 
-    /**
-     * Get Server Health, Uptime, and Stats
-     */
+    async diagnosePrinter(printerId) {
+      return this._request(`/api/v1/diagnostics/printer/${encodeURIComponent(printerId)}`, null, 'GET');
+    }
+
     async getStatus() {
-      return this._request('/api/server', null, 'GET');
+      return this._request('/api/v1/status', null, 'GET');
     }
 
-    /**
-     * Get Recent Print Job History
-     * @param {number} [limit=50]
-     */
     async getJobs(limit = 50) {
-      return this._request(`/api/jobs?limit=${limit}`, null, 'GET');
+      return this._request(`/api/v1/jobs?limit=${limit}`, null, 'GET');
     }
 
-    /**
-     * Close MQTT connection if open
-     */
+    async getJobStatus(jobId) {
+      if (this.mode === 'mock') return this._mockJobs.get(jobId) || null;
+      return this._request(`/api/v1/jobs/${encodeURIComponent(jobId)}`, null, 'GET');
+    }
+
+    async cancelJob(jobId) {
+      return this._request(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {}, 'POST');
+    }
+
     disconnect() {
       if (this.mqttClient) {
-        try { this.mqttClient.end(true); } catch (e) {}
+        try { this.mqttClient.end(true); } catch {}
         this.mqttClient = null;
       }
+      this._emit('disconnected', {});
     }
   }
 

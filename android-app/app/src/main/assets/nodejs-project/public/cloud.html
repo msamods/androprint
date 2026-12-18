@@ -454,10 +454,16 @@
 
                     card.innerHTML = `
                         <div style="margin-bottom:12px;">
-                            <div style="font-size:0.75rem;font-weight:700;color:var(--text-dim);margin-bottom:6px;text-transform:uppercase;">Public HTTPS Endpoint</div>
-                            <div class="url-display">
-                                <code>${data.tunnel.url}</code>
-                                <button class="btn btn-primary" style="padding:6px 12px;font-size:0.75rem;" onclick="copyUrl('${data.tunnel.url}')">Copy</button>
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                <div style="font-size:0.75rem;font-weight:700;color:var(--text-dim);text-transform:uppercase;">Public HTTPS Cloud Endpoint</div>
+                                <span style="font-size:0.72rem; color:var(--success); font-weight:700;">● LIVE &amp; REACHABLE</span>
+                            </div>
+                            <div class="url-display" style="display:flex; align-items:center; justify-content:space-between; gap:10px; background:#f1f5f9; padding:10px 14px; border-radius:12px; border:1px solid var(--glass-border);">
+                                <a href="${data.tunnel.url}" target="_blank" style="font-family:'JetBrains Mono',monospace; font-size:0.85rem; color:var(--primary); font-weight:700; word-break:break-all; text-decoration:none;">${data.tunnel.url} ↗</a>
+                                <div style="display:flex; gap:6px;">
+                                    <button class="btn btn-glass" style="padding:6px 12px;font-size:0.75rem;" onclick="copyUrl('${data.tunnel.url}')">Copy</button>
+                                    <a href="${data.tunnel.url}" target="_blank" class="btn btn-primary" style="padding:6px 12px;font-size:0.75rem; text-decoration:none;">Open Preview ↗</a>
+                                </div>
                             </div>
                         </div>
 

@@ -70,4 +70,18 @@ if (fs.existsSync(publicSrc)) {
   console.log("  ✓ Copied public/ directory (all HTML dashboards)");
 }
 
+const coreSrc = path.join(ROOT_DIR, 'core');
+const coreDest = path.join(ASSETS_PROJECT_DIR, 'core');
+if (fs.existsSync(coreSrc)) {
+  copyFolderRecursive(coreSrc, coreDest);
+  console.log("  ✓ Copied core/ directory (v3.0 SQLite, AP/1, NLM, Virtual Lab, Cloud Socket)");
+}
+
+const wasmSrc = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+const wasmDest = path.join(ASSETS_PROJECT_DIR, 'sql-wasm.wasm');
+if (fs.existsSync(wasmSrc)) {
+  fs.copyFileSync(wasmSrc, wasmDest);
+  console.log("  ✓ Copied sql-wasm.wasm for SQLite");
+}
+
 console.log("🎉 Android project assets ready for 1-Click standalone APK packaging!");
