@@ -721,10 +721,12 @@
         }
 
         @media (max-width: 600px) {
+            body { overflow-x: hidden; }
             .section-grid { grid-template-columns: 1fr; }
-            .topbar { padding: 10px 14px; }
+            .topbar { padding: 10px 14px; flex-wrap: wrap; gap: 8px; }
             .main { padding: 14px; }
             .actions-grid { grid-template-columns: repeat(2, 1fr); }
+            .device-item { flex-wrap: wrap; gap: 10px; }
         }
     </style>
 </head>
@@ -781,6 +783,18 @@
     </div>
 
     <div class="main">
+        <!-- LIVE RELEASE UPDATE PUSH BANNER -->
+        <div id="liveUpdateBanner" style="display:none; background:linear-gradient(135deg,#4F46E5,#06B6D4); color:#fff; padding:14px 18px; border-radius:14px; margin-bottom:14px; cursor:pointer; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; box-shadow:0 8px 20px rgba(79,70,229,0.22);" onclick="openLatestUpdate()">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.25rem;">🚀</span>
+                <div>
+                    <div id="liveUpdateTitle" style="font-weight:800; font-size:0.95rem;">New update has been released!</div>
+                    <div id="liveUpdateSub" style="font-size:0.78rem; opacity:0.92;">Click and update here</div>
+                </div>
+            </div>
+            <span style="background:#ffffff; color:#4F46E5; padding:6px 14px; border-radius:99px; font-weight:800; font-size:0.78rem;">Update Now →</span>
+        </div>
+
         <!-- UPDATE & ANDROID ENVIRONMENT NOTIFICATION -->
         <div class="update-banner" id="updateBanner">
             <div class="update-info">
@@ -1377,11 +1391,54 @@
                         </div>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <span class="device-badge-type ${badgeClass}">${typeLabel}</span>
-                            <button class="btn-secondary" style="padding:4px 8px; font-size:0.72rem;" onclick="testPrintDevice('${d.ip || d.path || d.name}')">Test Print</button>
+                            <button class="btn-secondary" style="padding:4px 8px; font-size:0.72rem;" onclick="testPrintDevice('${(d.ip || d.path || d.name).replace(/'/g, "\\'")}')">Test Print</button>
+                            <button class="btn-primary" style="padding:4px 10px; font-size:0.72rem;" onclick="saveDiscoveredDevice(this, ${JSON.stringify({ name: d.name, type: d.type, ip: d.ip || '', port: d.port || 9100, path: d.path || '' }).replace(/"/g, '&quot;')})">Save</button>
                         </div>
                     </div>
                 `;
             }).join('');
+        }
+
+        // Save Discovered Device to Printer Registry (SQLite + printer.json)
+        async function saveDiscoveredDevice(btn, device) {
+            const rawTarget = device.ip || device.path || device.name || ('dev_' + Date.now());
+            const cleanId = 'prt_' + String(rawTarget).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').toLowerCase();
+            let connType = 'network';
+            if (device.type && device.type.includes('USB')) connType = 'usb';
+            else if (device.type && device.type.includes('BLUETOOTH')) connType = 'bluetooth';
+
+            btn.disabled = true;
+            btn.textContent = 'Saving...';
+            try {
+                const res = await fetch('/api/v1/printers', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        id: cleanId,
+                        name: device.name || rawTarget,
+                        connection_type: connType,
+                        host: device.ip || device.path || '',
+                        port: device.port || 9100,
+                        paper_width: 80,
+                        role: 'CASHIER',
+                        enabled: true
+                    })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    btn.textContent = 'Saved ✓';
+                    btn.style.background = '#10B981';
+                    showToast(`Saved "${device.name || rawTarget}" (${cleanId}) to Printers!`, 'success');
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = 'Save';
+                    showToast(data.error || 'Failed to save printer', 'error');
+                }
+            } catch (err) {
+                btn.disabled = false;
+                btn.textContent = 'Save';
+                showToast('Save error: ' + err.message, 'error');
+            }
         }
 
         // Test Print to Discovered Device
@@ -1637,6 +1694,39 @@
         function escapeHtml(str) {
             return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         }
+
+        let latestUpdateInfo = null;
+        async function checkForDashboardUpdates(showIfLatest = false) {
+            try {
+                const res = await fetch('/api/v1/updates/check');
+                const data = await res.json();
+                if (data.success && data.hasUpdate) {
+                    latestUpdateInfo = data;
+                    const banner = document.getElementById('liveUpdateBanner');
+                    document.getElementById('liveUpdateTitle').textContent = `New update v${data.latestVersion} has been released!`;
+                    document.getElementById('liveUpdateSub').textContent = `Current: v${data.currentVersion} • Click and update here`;
+                    banner.style.display = 'flex';
+                    showToast(`New update v${data.latestVersion} released! Click the banner to update.`, 'info');
+                } else if (showIfLatest) {
+                    showToast(`AndroPrint is up to date (v${data.currentVersion || '3.0.2'})`, 'success');
+                }
+            } catch {}
+        }
+
+        function openLatestUpdate() {
+            if (!latestUpdateInfo) return;
+            const isWin = navigator.userAgent.indexOf('Windows') !== -1;
+            const targetUrl = (isWin && latestUpdateInfo.exeUrl)
+                ? latestUpdateInfo.exeUrl
+                : (latestUpdateInfo.apkUrl || latestUpdateInfo.releaseUrl);
+            window.open(targetUrl, '_blank');
+        }
+
+        function checkUpdateManual() {
+            checkForDashboardUpdates(true);
+        }
+
+        checkForDashboardUpdates(false);
 
         async function checkSystemUpdate() {
             if (window.AndroidApp && typeof window.AndroidApp.checkUpdate === 'function') {

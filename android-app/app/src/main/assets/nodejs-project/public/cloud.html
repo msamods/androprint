@@ -314,6 +314,48 @@
             </div>
         </div>
 
+        <!-- ANDROPRINT v3.0 CLOUD SOCKET RELAY & PROTOCOL SETTINGS -->
+        <div class="card" style="margin-top:20px;">
+            <div class="card-header">
+                <h3>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path></svg>
+                    AndroPrint Cloud Socket Relay &amp; Protocols (v3.0)
+                </h3>
+                <span id="relayStatusBadge" style="font-size:0.75rem;padding:4px 10px;border-radius:99px;background:#f1f5f9;color:#475569;font-weight:700;">Disconnected</span>
+            </div>
+            <div class="card-body">
+                <p style="font-size:0.82rem;color:var(--text-dim);margin-bottom:14px;">
+                    Connect this Hub to your backend WebSocket so off-network users (e.g. delivery/parcel staff) can trigger print jobs remotely.
+                </p>
+                <div style="display:grid;gap:12px;">
+                    <div>
+                        <label style="font-size:0.78rem;font-weight:700;display:block;margin-bottom:4px;">Backend Socket URL (ws:// or wss://)</label>
+                        <input class="form-input" id="backendSocketUrlInput" placeholder="wss://your-backend.com/ws/androprint">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem;font-weight:700;display:block;margin-bottom:4px;">Device Auth Token (Optional)</label>
+                        <input class="form-input" id="backendDeviceTokenInput" type="password" placeholder="Bearer token for backend authentication">
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:8px 0;">
+                        <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                            <input type="checkbox" id="chkBackendSocketEnabled"> Enable Cloud Socket Relay
+                        </label>
+                        <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                            <input type="checkbox" id="chkCustomProtocol"> Enable <code>androprint://</code> Custom Protocol
+                        </label>
+                        <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                            <input type="checkbox" id="chkMdnsEnabled" checked> Enable <code>androprint.local</code> (LAN mDNS)
+                        </label>
+                    </div>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                        <button class="btn btn-primary" onclick="saveV3RelaySettings()">Save &amp; Connect Relay</button>
+                        <button class="btn btn-glass" onclick="reconnectV3Relay()">Reconnect Socket</button>
+                    </div>
+                    <div id="v3EndpointsInfo" style="font-size:0.76rem;color:var(--text-dim);background:#f8fafc;padding:10px;border-radius:8px;word-break:break-all;"></div>
+                </div>
+            </div>
+        </div>
+
         <!-- QUICK SETUP GUIDE -->
         <div class="card">
             <div class="card-header">
@@ -645,6 +687,78 @@
             navigator.clipboard.writeText(url);
             showToast('Cloud URL copied to clipboard!', 'success');
         }
+
+        async function loadV3RelaySettings() {
+            try {
+                const [settingsRes, statusRes] = await Promise.all([
+                    fetch('/api/v1/settings'),
+                    fetch('/api/v1/status')
+                ]);
+                const sData = await settingsRes.json();
+                const stData = await statusRes.json();
+
+                if (sData.success && sData.settings) {
+                    const s = sData.settings;
+                    document.getElementById('backendSocketUrlInput').value = s.backendSocketUrl || '';
+                    document.getElementById('backendDeviceTokenInput').value = s.backendDeviceToken || '';
+                    document.getElementById('chkBackendSocketEnabled').checked = Boolean(s.backendSocketEnabled);
+                    document.getElementById('chkCustomProtocol').checked = Boolean(s.enableCustomProtocol);
+                    document.getElementById('chkMdnsEnabled').checked = s.enableMdns !== false;
+                }
+                if (stData.success) {
+                    const badge = document.getElementById('relayStatusBadge');
+                    const cs = stData.cloudSocket || {};
+                    const st = cs.status || 'disconnected';
+                    badge.textContent = st.toUpperCase();
+                    badge.style.background = st === 'connected' ? '#dcfce7' : (st === 'error' ? '#fee2e2' : '#f1f5f9');
+                    badge.style.color = st === 'connected' ? '#15803d' : (st === 'error' ? '#b91c1c' : '#475569');
+
+                    const ep = stData.endpoints || {};
+                    document.getElementById('v3EndpointsInfo').innerHTML =
+                        `<strong>LAN v1 Endpoints:</strong> ${(ep.http || []).concat(ep.https || []).join(' • ') || 'None'}<br>` +
+                        `<strong>Local mDNS:</strong> ${ep.lanLocal || 'Disabled'}` +
+                        (ep.customUri ? `<br><strong>Custom URI:</strong> ${ep.customUri}` : '');
+                }
+            } catch (e) {}
+        }
+
+        async function saveV3RelaySettings() {
+            try {
+                const payload = {
+                    backendSocketUrl: document.getElementById('backendSocketUrlInput').value.trim(),
+                    backendDeviceToken: document.getElementById('backendDeviceTokenInput').value.trim(),
+                    backendSocketEnabled: document.getElementById('chkBackendSocketEnabled').checked,
+                    enableCustomProtocol: document.getElementById('chkCustomProtocol').checked,
+                    enableMdns: document.getElementById('chkMdnsEnabled').checked
+                };
+                const res = await fetch('/api/v1/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast('Relay & Protocol settings saved!', 'success');
+                    setTimeout(loadV3RelaySettings, 800);
+                } else {
+                    showToast(data.error || 'Failed to save settings', 'error');
+                }
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+            }
+        }
+
+        async function reconnectV3Relay() {
+            try {
+                await fetch('/api/v1/cloud-socket/reconnect', { method: 'POST' });
+                showToast('Reconnecting backend socket...', 'info');
+                setTimeout(loadV3RelaySettings, 1000);
+            } catch (e) {
+                showToast('Reconnect error: ' + e.message, 'error');
+            }
+        }
+
+        loadV3RelaySettings();
 
         function showToast(msg, type = 'success') {
             document.querySelectorAll('.toast').forEach(t => t.remove());

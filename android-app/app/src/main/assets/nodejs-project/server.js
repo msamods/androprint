@@ -136147,6 +136147,47 @@ var require_cloud_socket = __commonJS({
   }
 });
 
+// package.json
+var require_package4 = __commonJS({
+  "package.json"(exports2, module2) {
+    module2.exports = {
+      name: "androprint",
+      version: "3.0.2",
+      description: "Next-Gen ESC/POS Cloud Print Server & Relay with Web Management Dashboard",
+      license: "SEE LICENSE IN LICENSE.md",
+      private: false,
+      main: "server.js",
+      bin: "server.js",
+      type: "commonjs",
+      scripts: {
+        start: "node server.js",
+        ssl: "node generate-ssl.js",
+        "build:exe": "npx -y @yao-pkg/pkg . --targets node18-win-x64 --output dist/AndroPrint-Windows.exe --compress GZip"
+      },
+      pkg: {
+        assets: [
+          "public/**/*",
+          "node_modules/sql.js/dist/sql-wasm.wasm"
+        ],
+        outputPath: "dist"
+      },
+      dependencies: {
+        cors: "^2.8.5",
+        dotenv: "^16.4.5",
+        express: "^4.19.2",
+        jimp: "^1.6.1",
+        localtunnel: "^2.0.2",
+        mqtt: "^5.16.1",
+        multer: "^1.4.5-lts.1",
+        "node-thermal-printer": "^4.4.3",
+        "pdf-parse": "^2.4.5",
+        qrcode: "^1.5.4",
+        "sql.js": "1.10.3"
+      }
+    };
+  }
+});
+
 // core/v1_router.js
 var require_v1_router = __commonJS({
   "core/v1_router.js"(exports2, module2) {
@@ -136555,6 +136596,54 @@ var require_v1_router = __commonJS({
       router.post("/cloud-socket/reconnect", authRequired2, (req, res) => {
         cloudSocket2.connect();
         res.json({ success: true, ...cloudSocket2.getState() });
+      });
+      router.get("/updates/check", async (req, res) => {
+        const https2 = require("https");
+        const pkgVersion = require_package4().version || "3.0.2";
+        try {
+          const release = await new Promise((resolve, reject) => {
+            const request = https2.get(
+              "https://api.github.com/repos/msamods/androprint/releases/latest",
+              { headers: { "User-Agent": "AndroPrint-App" }, timeout: 5e3 },
+              (resp) => {
+                let data = "";
+                resp.on("data", (c) => data += c);
+                resp.on("end", () => {
+                  if (resp.statusCode !== 200) return reject(new Error(`HTTP ${resp.statusCode}`));
+                  try {
+                    resolve(JSON.parse(data));
+                  } catch (e) {
+                    reject(e);
+                  }
+                });
+              }
+            );
+            request.on("error", reject);
+            request.on("timeout", () => request.destroy(new Error("Timeout")));
+          });
+          const latest = String(release.tag_name || "").replace(/^v/i, "");
+          const hasUpdate = latest && latest !== pkgVersion && latest.localeCompare(pkgVersion, void 0, { numeric: true }) > 0;
+          const assets = Array.isArray(release.assets) ? release.assets : [];
+          const exeAsset = assets.find((a) => a.name && a.name.endsWith(".exe"));
+          const apkAsset = assets.find((a) => a.name && a.name.endsWith(".apk"));
+          res.json({
+            success: true,
+            currentVersion: pkgVersion,
+            latestVersion: latest || pkgVersion,
+            hasUpdate,
+            releaseUrl: release.html_url || "https://github.com/msamods/androprint/releases/latest",
+            exeUrl: exeAsset ? exeAsset.browser_download_url : null,
+            apkUrl: apkAsset ? apkAsset.browser_download_url : null,
+            notes: release.body || ""
+          });
+        } catch (err) {
+          res.json({
+            success: false,
+            currentVersion: pkgVersion,
+            hasUpdate: false,
+            error: err.message
+          });
+        }
       });
       app2.use("/api/v1", router);
       app2.use("/v1", router);

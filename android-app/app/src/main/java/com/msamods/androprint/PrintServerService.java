@@ -197,8 +197,16 @@ public class PrintServerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean manualStop = false;
+        try {
+            manualStop = getSharedPreferences("server_state", Context.MODE_PRIVATE).getBoolean("manual_stop", false);
+        } catch (Throwable ignored) {}
+        if (manualStop && intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         startForegroundNotification();
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     @Override

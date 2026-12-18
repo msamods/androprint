@@ -3,7 +3,11 @@ package com.msamods.androprint;
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.ProgressDialog;
+import androidx.core.app.NotificationCompat;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Window;
@@ -133,10 +137,15 @@ public class MainActivity extends AppCompatActivity {
             getSharedPreferences("server_state", Context.MODE_PRIVATE).edit().putBoolean("autostart_on_boot", true).apply();
         } catch (Throwable ignored) {}
 
-        // Check if service is already running
+        // Check if service is already running (respecting manual_stop)
+        boolean manualStop = false;
+        try {
+            manualStop = getSharedPreferences("server_state", Context.MODE_PRIVATE).getBoolean("manual_stop", false);
+        } catch (Throwable ignored) {}
+
         isServerRunning = PrintServerService.isServerRunning(this);
-        if (!isServerRunning) {
-            // Autostart daemon on app launch so printing is always online
+        if (!isServerRunning && !manualStop) {
+            // Autostart daemon on app launch only if user did not manually stop it
             Intent serviceIntent = new Intent(this, PrintServerService.class);
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -376,6 +385,7 @@ public class MainActivity extends AppCompatActivity {
         boolean currentlyRunning = PrintServerService.isServerRunning(this) || isServerRunning;
         if (!currentlyRunning) {
             try {
+                getSharedPreferences("server_state", Context.MODE_PRIVATE).edit().putBoolean("manual_stop", false).apply();
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     startForegroundService(serviceIntent);
                 } else {
@@ -400,6 +410,7 @@ public class MainActivity extends AppCompatActivity {
             }
         } else {
             try {
+                getSharedPreferences("server_state", Context.MODE_PRIVATE).edit().putBoolean("manual_stop", true).apply();
                 stopService(serviceIntent);
             } catch (Throwable ignored) {}
             isServerRunning = false;
@@ -557,6 +568,7 @@ public class MainActivity extends AppCompatActivity {
                             public void run() {
                                 btnCheckUpdate.setText("CHECK FOR UPDATES (v" + currentAppVersion + ")");
                                 if (isNewer && finalApkUrl != null && !finalApkUrl.isEmpty()) {
+                                    showUpdateNotification(tagName);
                                     showUpdateDialog(tagName, releaseNotes, finalApkUrl);
                                 } else if (userInitiated) {
                                     Toast.makeText(MainActivity.this, "AndroPrint is up to date (v" + currentAppVersion + ")!", Toast.LENGTH_SHORT).show();
@@ -604,6 +616,30 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) {}
         return !latest.equals(current);
+    }
+
+    private void showUpdateNotification(String newVersion) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String channelId = "androprint_updates";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(channelId, "App Updates", NotificationManager.IMPORTANCE_HIGH);
+                nm.createNotificationChannel(ch);
+            }
+            Intent tapIntent = new Intent(this, MainActivity.class);
+            tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(this, 302, tapIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("New update v" + newVersion + " has been released!")
+                    .setContentText("Click and update here inside AndroPrint.")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH);
+            nm.notify(3020, builder.build());
+        } catch (Throwable ignored) {}
     }
 
     private void showUpdateDialog(final String newVersion, String notes, final String downloadUrl) {

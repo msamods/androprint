@@ -10,8 +10,8 @@ android {
         applicationId "com.msamods.androprint"
         minSdk 21
         targetSdk 34
-        versionCode 301
-        versionName "3.0.1"
+        versionCode 302
+        versionName "3.0.2"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {

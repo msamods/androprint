@@ -169,10 +169,60 @@
         }
 
         @media (max-width: 960px) {
+            body {
+                overflow-x: hidden;
+            }
+            .top-bar {
+                flex-wrap: wrap;
+                height: auto;
+                padding: 10px 12px;
+                gap: 8px;
+            }
+            .top-actions {
+                flex-wrap: wrap;
+                width: 100%;
+                gap: 6px;
+            }
+            .top-actions .btn {
+                flex: 1 1 auto;
+                min-height: 38px;
+                font-size: 0.75rem;
+                justify-content: center;
+            }
             .workspace {
                 grid-template-columns: 1fr;
                 height: auto;
                 overflow: visible;
+            }
+            .sidebar {
+                border-right: none;
+                border-bottom: 1px solid var(--glass-border);
+                max-width: 100%;
+                min-width: 0;
+            }
+            .stage {
+                padding: 14px 10px;
+                min-width: 0;
+                overflow-x: hidden;
+            }
+            .stage-toolbar {
+                flex-wrap: wrap;
+                gap: 8px;
+                justify-content: center;
+            }
+            .receipt-paper {
+                max-width: 100%;
+                overflow-x: auto;
+            }
+            .modal-card {
+                width: 95vw !important;
+                max-width: 95vw !important;
+                margin: 10px;
+            }
+            .modal-footer {
+                flex-direction: column;
+                gap: 10px;
+                align-items: stretch !important;
             }
         }
 
@@ -792,6 +842,10 @@
                 <div class="roll-width-tabs">
                     <button class="width-tab" id="btnWidth58" onclick="setPaperWidth(58)">58mm</button>
                     <button class="width-tab active" id="btnWidth80" onclick="setPaperWidth(80)">80mm</button>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <button class="btn btn-glass" onclick="savePrintAsFile('txt')" style="padding:5px 10px; font-size:0.74rem;" title="Save rendered receipt as .TXT print file">Save Print (.TXT)</button>
+                    <button class="btn btn-glass" onclick="savePrintAsFile('html')" style="padding:5px 10px; font-size:0.74rem;" title="Save rendered receipt as .HTML file">Save (.HTML)</button>
                 </div>
                 <div style="font-size:0.75rem; color:var(--text-dim); display:flex; align-items:center; gap:6px;">
                     <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--success);"></span>
@@ -2121,6 +2175,30 @@ client.newCall(request).enqueue(new Callback() {
                 }
             };
             reader.readAsText(file);
+        }
+
+        function savePrintAsFile(ext = 'txt') {
+            const paper = document.getElementById('receiptPaper');
+            if (!paper) return;
+            const safeName = (currentTemplate.name || 'receipt').replace(/[^a-zA-Z0-9-_]/g, '_').toLowerCase();
+            let content = '';
+            let mime = 'text/plain;charset=utf-8';
+            if (ext === 'html') {
+                mime = 'text/html;charset=utf-8';
+                content = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${currentTemplate.name || 'Receipt'}</title><style>body{font-family:monospace;max-width:360px;margin:20px auto;padding:16px;border:1px solid #e2e8f0;}</style></head><body>${paper.innerHTML}</body></html>`;
+            } else {
+                content = (paper.innerText || paper.textContent || '').trim() + '\n';
+            }
+            const blob = new Blob([content], { type: mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${safeName}-print.${ext}`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast(`Saved print file: ${a.download}`, 'success');
         }
 
         function exportCurrentTemplate() {

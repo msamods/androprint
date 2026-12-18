@@ -514,6 +514,55 @@ function mountV1Platform(app, ctx) {
     res.json({ success: true, ...cloudSocket.getState() });
   });
 
+  /* ============ UPDATE CHECK ============ */
+
+  router.get('/updates/check', async (req, res) => {
+    const https = require('https');
+    const pkgVersion = require('../package.json').version || '3.0.2';
+    try {
+      const release = await new Promise((resolve, reject) => {
+        const request = https.get(
+          'https://api.github.com/repos/msamods/androprint/releases/latest',
+          { headers: { 'User-Agent': 'AndroPrint-App' }, timeout: 5000 },
+          (resp) => {
+            let data = '';
+            resp.on('data', (c) => (data += c));
+            resp.on('end', () => {
+              if (resp.statusCode !== 200) return reject(new Error(`HTTP ${resp.statusCode}`));
+              try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+            });
+          }
+        );
+        request.on('error', reject);
+        request.on('timeout', () => request.destroy(new Error('Timeout')));
+      });
+
+      const latest = String(release.tag_name || '').replace(/^v/i, '');
+      const hasUpdate = latest && latest !== pkgVersion && latest.localeCompare(pkgVersion, undefined, { numeric: true }) > 0;
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const exeAsset = assets.find((a) => a.name && a.name.endsWith('.exe'));
+      const apkAsset = assets.find((a) => a.name && a.name.endsWith('.apk'));
+
+      res.json({
+        success: true,
+        currentVersion: pkgVersion,
+        latestVersion: latest || pkgVersion,
+        hasUpdate,
+        releaseUrl: release.html_url || 'https://github.com/msamods/androprint/releases/latest',
+        exeUrl: exeAsset ? exeAsset.browser_download_url : null,
+        apkUrl: apkAsset ? apkAsset.browser_download_url : null,
+        notes: release.body || ''
+      });
+    } catch (err) {
+      res.json({
+        success: false,
+        currentVersion: pkgVersion,
+        hasUpdate: false,
+        error: err.message
+      });
+    }
+  });
+
   // Mount under both /api/v1 and /v1 (supports https://androprint.local/v1/... and http://ip:port/api/v1/...)
   app.use('/api/v1', router);
   app.use('/v1', router);

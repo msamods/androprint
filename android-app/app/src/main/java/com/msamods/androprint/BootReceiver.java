@@ -27,11 +27,12 @@ public class BootReceiver extends BroadcastReceiver {
             Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
 
             SharedPreferences prefs = context.getSharedPreferences("server_state", Context.MODE_PRIVATE);
-            // Autostart on boot is enabled by default
+            boolean manualStop = prefs.getBoolean("manual_stop", false);
+            // Autostart on boot is enabled by default unless user manually stopped it
             boolean shouldAutostart = prefs.getBoolean("autostart_on_boot", true);
             boolean wasRunning = prefs.getBoolean("is_running", true);
 
-            if (shouldAutostart || wasRunning) {
+            if (!manualStop && (shouldAutostart || wasRunning)) {
                 Log.i(TAG, "Autostarting AndroPrint 24/7 Thermal Gateway Daemon after boot/update...");
                 try {
                     Intent serviceIntent = new Intent(context, PrintServerService.class);
