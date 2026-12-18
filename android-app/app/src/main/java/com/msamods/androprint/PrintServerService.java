@@ -80,8 +80,9 @@ public class PrintServerService extends Service {
             Log.w(TAG, "WakeLock acquire warning: " + t.getMessage());
         }
 
-        // 3. Start Node.js Engine
+        // 3. Start Node.js Engine + Native BT/USB HTTP Bridge
         startNodePrintEngine();
+        startNativeBridgeServer();
         isRunning = true;
     }
 
@@ -209,8 +210,91 @@ public class PrintServerService extends Service {
         return START_NOT_STICKY;
     }
 
+    private java.net.ServerSocket nativeBridgeSocket;
+
+    private void startNativeBridgeServer() {
+        new Thread(() -> {
+            try {
+                nativeBridgeSocket = new java.net.ServerSocket(38999, 10, java.net.InetAddress.getByName("127.0.0.1"));
+                while (!nativeBridgeSocket.isClosed()) {
+                    final java.net.Socket client = nativeBridgeSocket.accept();
+                    new Thread(() -> handleNativeBridgeClient(client)).start();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Native bridge stopped: " + t.getMessage());
+            }
+        }, "NativeHardwareBridge").start();
+    }
+
+    private void handleNativeBridgeClient(java.net.Socket client) {
+        try {
+            java.io.InputStream is = client.getInputStream();
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8));
+            String line;
+            int contentLength = 0;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                if (line.toLowerCase().startsWith("content-length:")) {
+                    contentLength = Integer.parseInt(line.substring(15).trim());
+                }
+            }
+            char[] buf = new char[contentLength];
+            int read = 0;
+            while (read < contentLength) {
+                int r = reader.read(buf, read, contentLength - read);
+                if (r < 0) break;
+                read += r;
+            }
+            org.json.JSONObject req = new org.json.JSONObject(new String(buf, 0, read));
+            String connType = req.optString("connectionType", "");
+            String address = req.optString("address", "");
+            String text = req.optString("text", "");
+
+            byte[] esc = buildRawEscPosFromText(text);
+            String err = "Unknown hardware type";
+            if ("bluetooth".equalsIgnoreCase(connType)) {
+                android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+                if (adapter == null) err = "Bluetooth unavailable";
+                else err = NativeHardwarePrinter.printBluetoothRaw(adapter.getRemoteDevice(address), esc);
+            } else if ("usb".equalsIgnoreCase(connType)) {
+                java.util.List<NativeHardwarePrinter.HardwareDeviceInfo> usbs = NativeHardwarePrinter.scanUsbPrinters(this);
+                android.hardware.usb.UsbDevice target = null;
+                for (NativeHardwarePrinter.HardwareDeviceInfo u : usbs) {
+                    if (address.equals(u.address) || address.isEmpty()) { target = u.usbDevice; break; }
+                }
+                err = target == null ? "USB printer not connected" : NativeHardwarePrinter.printUsbRaw(this, target, esc);
+            }
+
+            org.json.JSONObject resp = new org.json.JSONObject();
+            resp.put("success", err == null);
+            if (err != null) resp.put("error", err);
+            byte[] respBytes = resp.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String headers = "HTTP/1.1 " + (err == null ? "200 OK" : "500 Error") + "\r\nContent-Type: application/json\r\nContent-Length: " + respBytes.length + "\r\n\r\n";
+            java.io.OutputStream os = client.getOutputStream();
+            os.write(headers.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            os.write(respBytes);
+            os.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            try { client.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private byte[] buildRawEscPosFromText(String text) {
+        byte[] body = (text + "\n\n\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] init = new byte[]{0x1B, 0x40};
+        byte[] cut = new byte[]{0x1D, 0x56, 0x42, 0x00};
+        byte[] out = new byte[init.length + body.length + cut.length];
+        System.arraycopy(init, 0, out, 0, init.length);
+        System.arraycopy(body, 0, out, init.length, body.length);
+        System.arraycopy(cut, 0, out, init.length + body.length, cut.length);
+        return out;
+    }
+
     @Override
     public void onDestroy() {
+        if (nativeBridgeSocket != null) {
+            try { nativeBridgeSocket.close(); } catch (Throwable ignored) {}
+        }
         super.onDestroy();
         isRunning = false;
 

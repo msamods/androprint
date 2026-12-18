@@ -135817,11 +135817,12 @@ var require_cloud_socket = __commonJS({
           console.log(`[CLOUD_SOCKET] [${level.toUpperCase()}] ${msg}`);
         }
       }
-      configure({ enabled = false, url = "", deviceId = "", token = "" }) {
+      configure({ enabled = false, url = "", deviceId = "", token = "", pairCode = "" }) {
         this.enabled = Boolean(enabled && url);
         this.url = String(url || "").trim();
         this.deviceId = deviceId;
         this.token = token || "";
+        this.pairCode = String(pairCode || "").trim();
         if (this.enabled) {
           this.connect();
         } else {
@@ -135897,6 +135898,7 @@ var require_cloud_socket = __commonJS({
             "Sec-WebSocket-Key": wsKey,
             "Sec-WebSocket-Version": "13",
             "X-AndroPrint-Device-Id": this.deviceId,
+            ...this.pairCode ? { "X-AndroPrint-Pair-Code": this.pairCode } : {},
             ...this.token ? { Authorization: `Bearer ${this.token}` } : {}
           },
           timeout: 1e4
@@ -135914,6 +135916,7 @@ var require_cloud_socket = __commonJS({
             protocol: "AP/1",
             type: "hub_register",
             deviceId: this.deviceId,
+            pairCode: this.pairCode || null,
             timestamp: (/* @__PURE__ */ new Date()).toISOString()
           });
           this._startHeartbeat();
@@ -136152,7 +136155,7 @@ var require_package4 = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "androprint",
-      version: "3.0.2",
+      version: "3.0.3",
       description: "Next-Gen ESC/POS Cloud Print Server & Relay with Web Management Dashboard",
       license: "SEE LICENSE IN LICENSE.md",
       private: false,
@@ -136162,7 +136165,7 @@ var require_package4 = __commonJS({
       scripts: {
         start: "node server.js",
         ssl: "node generate-ssl.js",
-        "build:exe": "npx -y @yao-pkg/pkg . --targets node18-win-x64 --output dist/AndroPrint-Windows.exe --compress GZip"
+        "build:exe": "npx -y @yao-pkg/pkg@5.11.5 . --targets node18-win-x64 --output dist/AndroPrint-Windows.exe --compress GZip"
       },
       pkg: {
         assets: [
@@ -136192,6 +136195,8 @@ var require_package4 = __commonJS({
 var require_v1_router = __commonJS({
   "core/v1_router.js"(exports2, module2) {
     var express2 = require_express2();
+    var fs4 = require("fs");
+    var path2 = require("path");
     var crypto3 = require("crypto");
     var APProtocolEngine2 = require_ap_protocol();
     var { regenerateSSLCertificates, getLocalIpAddresses } = require_generate_ssl();
@@ -136258,6 +136263,7 @@ var require_v1_router = __commonJS({
           "backendSocketEnabled",
           "backendSocketUrl",
           "backendDeviceToken",
+          "backendPairCode",
           "healthCheckIntervalMs"
         ];
         const updated = { ...current };
@@ -136273,20 +136279,39 @@ var require_v1_router = __commonJS({
           if (updated.enableMdns) mdns.start();
           else mdns.stop();
         }
-        if (body.backendSocketEnabled !== void 0 || body.backendSocketUrl !== void 0 || body.backendDeviceToken !== void 0) {
+        if (body.backendSocketEnabled !== void 0 || body.backendSocketUrl !== void 0 || body.backendDeviceToken !== void 0 || body.backendPairCode !== void 0) {
           cloudSocket2.configure({
             enabled: updated.backendSocketEnabled,
             url: updated.backendSocketUrl,
             deviceId: info.serverId,
-            token: updated.backendDeviceToken
+            token: updated.backendDeviceToken,
+            pairCode: updated.backendPairCode
           });
         }
         if (body.healthCheckIntervalMs !== void 0) {
           const interval = Math.max(5e3, parseInt(updated.healthCheckIntervalMs, 10) || 25e3);
           nlm.startHealthMonitor(interval);
         }
+        let restartRequired = false;
+        if (body.useSsl !== void 0) {
+          try {
+            const envPath = path2.join(baseDir, ".env");
+            let env = fs4.existsSync(envPath) ? fs4.readFileSync(envPath, "utf8") : "";
+            const sslVal = updated.useSsl ? "true" : "false";
+            if (/^USE_SSL=/m.test(env)) {
+              env = env.replace(/^USE_SSL=.*/m, `USE_SSL=${sslVal}`);
+            } else {
+              env = (env.trim() ? env.trim() + "\n" : "") + `USE_SSL=${sslVal}
+`;
+            }
+            fs4.writeFileSync(envPath, env.trim() + "\n");
+            process.env.USE_SSL = sslVal;
+            restartRequired = true;
+          } catch {
+          }
+        }
         broadcast2({ type: "settings_updated", settings: updated });
-        res.json({ success: true, settings: updated });
+        res.json({ success: true, settings: updated, restartRequired });
       });
       router.post("/ssl/regenerate", authRequired2, (req, res) => {
         const result = regenerateSSLCertificates(baseDir);
@@ -140098,8 +140123,47 @@ var DEFAULT_V3_SETTINGS = {
   backendSocketEnabled: Boolean(process.env.BACKEND_SOCKET_URL),
   backendSocketUrl: process.env.BACKEND_SOCKET_URL || "",
   backendDeviceToken: process.env.BACKEND_DEVICE_TOKEN || "",
+  backendPairCode: process.env.BACKEND_PAIR_CODE || "",
   healthCheckIntervalMs: 25e3
 };
+function dispatchToAndroidNativeBridge(printer, text) {
+  return new Promise((resolve) => {
+    const payload = JSON.stringify({
+      connectionType: printer.connection_type || printer.type,
+      address: printer.host || printer.ip || "",
+      name: printer.name || printer.id,
+      text: text || ""
+    });
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port: 38999,
+      path: "/native-print",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload)
+      },
+      timeout: 6e3
+    }, (res) => {
+      let data = "";
+      res.on("data", (c) => data += c);
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(data));
+        } catch {
+          resolve({ success: res.statusCode < 300 });
+        }
+      });
+    });
+    req.on("error", (err) => resolve({ success: false, error: "Native BT/USB bridge unavailable: " + err.message }));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ success: false, error: "Native BT/USB bridge timeout" });
+    });
+    req.write(payload);
+    req.end();
+  });
+}
 async function executeLocalPrintV3(body = {}) {
   const targetRole = body.role || body.target || body.printer && body.printer.role;
   const rawPrinterId = body.printerId || body.printer && body.printer.printerId || "auto";
@@ -140113,6 +140177,10 @@ async function executeLocalPrintV3(body = {}) {
   const width = getPrinterPaperMetrics(printer).columns;
   const htmlSource = body.html || (body.document && body.document.format === "html" ? body.document.data : null);
   const text = htmlSource ? parseHtmlToEscPos(String(htmlSource), width) : body.text || (body.document && body.document.data && typeof body.document.data === "string" ? body.document.data : "") || (body.document && body.document.data ? JSON.stringify(body.document.data, null, 2) : "");
+  const connType = (printer.connection_type || printer.type || "network").toLowerCase();
+  if (connType === "bluetooth" || connType === "usb") {
+    return dispatchToAndroidNativeBridge(printer, text);
+  }
   await printReceipt(printer, {
     text,
     logo: body.logo || null,
@@ -140201,7 +140269,8 @@ mountV1Platform(app, {
       enabled: true,
       url: settings.backendSocketUrl,
       deviceId: SERVER_ID,
-      token: settings.backendDeviceToken || ""
+      token: settings.backendDeviceToken || "",
+      pairCode: settings.backendPairCode || ""
     });
   }
 })();

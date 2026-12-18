@@ -14,6 +14,8 @@
  */
 
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const APProtocolEngine = require('./ap_protocol');
 const { regenerateSSLCertificates, getLocalIpAddresses } = require('../generate-ssl');
@@ -91,6 +93,7 @@ function mountV1Platform(app, ctx) {
       'backendSocketEnabled',
       'backendSocketUrl',
       'backendDeviceToken',
+      'backendPairCode',
       'healthCheckIntervalMs'
     ];
 
@@ -114,13 +117,15 @@ function mountV1Platform(app, ctx) {
     if (
       body.backendSocketEnabled !== undefined ||
       body.backendSocketUrl !== undefined ||
-      body.backendDeviceToken !== undefined
+      body.backendDeviceToken !== undefined ||
+      body.backendPairCode !== undefined
     ) {
       cloudSocket.configure({
         enabled: updated.backendSocketEnabled,
         url: updated.backendSocketUrl,
         deviceId: info.serverId,
-        token: updated.backendDeviceToken
+        token: updated.backendDeviceToken,
+        pairCode: updated.backendPairCode
       });
     }
 
@@ -129,8 +134,25 @@ function mountV1Platform(app, ctx) {
       nlm.startHealthMonitor(interval);
     }
 
+    let restartRequired = false;
+    if (body.useSsl !== undefined) {
+      try {
+        const envPath = path.join(baseDir, '.env');
+        let env = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+        const sslVal = updated.useSsl ? 'true' : 'false';
+        if (/^USE_SSL=/m.test(env)) {
+          env = env.replace(/^USE_SSL=.*/m, `USE_SSL=${sslVal}`);
+        } else {
+          env = (env.trim() ? env.trim() + '\n' : '') + `USE_SSL=${sslVal}\n`;
+        }
+        fs.writeFileSync(envPath, env.trim() + '\n');
+        process.env.USE_SSL = sslVal;
+        restartRequired = true;
+      } catch {}
+    }
+
     broadcast({ type: 'settings_updated', settings: updated });
-    res.json({ success: true, settings: updated });
+    res.json({ success: true, settings: updated, restartRequired });
   });
 
   router.post('/ssl/regenerate', authRequired, (req, res) => {

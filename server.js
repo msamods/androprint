@@ -3993,8 +3993,41 @@ const DEFAULT_V3_SETTINGS = {
   backendSocketEnabled: Boolean(process.env.BACKEND_SOCKET_URL),
   backendSocketUrl: process.env.BACKEND_SOCKET_URL || "",
   backendDeviceToken: process.env.BACKEND_DEVICE_TOKEN || "",
+  backendPairCode: process.env.BACKEND_PAIR_CODE || "",
   healthCheckIntervalMs: 25000
 };
+
+function dispatchToAndroidNativeBridge(printer, text) {
+  return new Promise((resolve) => {
+    const payload = JSON.stringify({
+      connectionType: printer.connection_type || printer.type,
+      address: printer.host || printer.ip || "",
+      name: printer.name || printer.id,
+      text: text || ""
+    });
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port: 38999,
+      path: "/native-print",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload)
+      },
+      timeout: 6000
+    }, (res) => {
+      let data = "";
+      res.on("data", (c) => (data += c));
+      res.on("end", () => {
+        try { resolve(JSON.parse(data)); } catch { resolve({ success: res.statusCode < 300 }); }
+      });
+    });
+    req.on("error", (err) => resolve({ success: false, error: "Native BT/USB bridge unavailable: " + err.message }));
+    req.on("timeout", () => { req.destroy(); resolve({ success: false, error: "Native BT/USB bridge timeout" }); });
+    req.write(payload);
+    req.end();
+  });
+}
 
 async function executeLocalPrintV3(body = {}) {
   const targetRole = body.role || body.target || (body.printer && body.printer.role);
@@ -4013,6 +4046,11 @@ async function executeLocalPrintV3(body = {}) {
     : (body.text
       || (body.document && body.document.data && typeof body.document.data === "string" ? body.document.data : "")
       || (body.document && body.document.data ? JSON.stringify(body.document.data, null, 2) : ""));
+
+  const connType = (printer.connection_type || printer.type || "network").toLowerCase();
+  if (connType === "bluetooth" || connType === "usb") {
+    return dispatchToAndroidNativeBridge(printer, text);
+  }
   await printReceipt(printer, {
     text,
     logo: body.logo || null,
@@ -4106,7 +4144,8 @@ mountV1Platform(app, {
       enabled: true,
       url: settings.backendSocketUrl,
       deviceId: SERVER_ID,
-      token: settings.backendDeviceToken || ""
+      token: settings.backendDeviceToken || "",
+      pairCode: settings.backendPairCode || ""
     });
   }
 })();

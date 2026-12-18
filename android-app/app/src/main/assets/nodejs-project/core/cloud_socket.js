@@ -45,11 +45,12 @@ class CloudSocketRelay extends EventEmitter {
     }
   }
 
-  configure({ enabled = false, url = '', deviceId = '', token = '' }) {
+  configure({ enabled = false, url = '', deviceId = '', token = '', pairCode = '' }) {
     this.enabled = Boolean(enabled && url);
     this.url = String(url || '').trim();
     this.deviceId = deviceId;
     this.token = token || '';
+    this.pairCode = String(pairCode || '').trim();
     if (this.enabled) {
       this.connect();
     } else {
@@ -126,6 +127,7 @@ class CloudSocketRelay extends EventEmitter {
         'Sec-WebSocket-Key': wsKey,
         'Sec-WebSocket-Version': '13',
         'X-AndroPrint-Device-Id': this.deviceId,
+        ...(this.pairCode ? { 'X-AndroPrint-Pair-Code': this.pairCode } : {}),
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {})
       },
       timeout: 10000
@@ -146,6 +148,7 @@ class CloudSocketRelay extends EventEmitter {
         protocol: 'AP/1',
         type: 'hub_register',
         deviceId: this.deviceId,
+        pairCode: this.pairCode || null,
         timestamp: new Date().toISOString()
       });
 

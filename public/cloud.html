@@ -346,6 +346,9 @@
                         <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
                             <input type="checkbox" id="chkMdnsEnabled" checked> Enable <code>androprint.local</code> (LAN mDNS)
                         </label>
+                        <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                            <input type="checkbox" id="chkUseSsl"> Enable Local HTTPS (<code>USE_SSL</code>)
+                        </label>
                     </div>
                     <div style="display:flex;gap:10px;flex-wrap:wrap;">
                         <button class="btn btn-primary" onclick="saveV3RelaySettings()">Save &amp; Connect Relay</button>
@@ -704,6 +707,7 @@
                     document.getElementById('chkBackendSocketEnabled').checked = Boolean(s.backendSocketEnabled);
                     document.getElementById('chkCustomProtocol').checked = Boolean(s.enableCustomProtocol);
                     document.getElementById('chkMdnsEnabled').checked = s.enableMdns !== false;
+                    document.getElementById('chkUseSsl').checked = Boolean(s.useSsl);
                 }
                 if (stData.success) {
                     const badge = document.getElementById('relayStatusBadge');
@@ -729,7 +733,8 @@
                     backendDeviceToken: document.getElementById('backendDeviceTokenInput').value.trim(),
                     backendSocketEnabled: document.getElementById('chkBackendSocketEnabled').checked,
                     enableCustomProtocol: document.getElementById('chkCustomProtocol').checked,
-                    enableMdns: document.getElementById('chkMdnsEnabled').checked
+                    enableMdns: document.getElementById('chkMdnsEnabled').checked,
+                    useSsl: document.getElementById('chkUseSsl').checked
                 };
                 const res = await fetch('/api/v1/settings', {
                     method: 'POST',
@@ -738,7 +743,7 @@
                 });
                 const data = await res.json();
                 if (data.success) {
-                    showToast('Relay & Protocol settings saved!', 'success');
+                    showToast(data.restartRequired ? 'Saved! Restart Print Service to apply HTTPS change.' : 'Relay & Protocol settings saved!', 'success');
                     setTimeout(loadV3RelaySettings, 800);
                 } else {
                     showToast(data.error || 'Failed to save settings', 'error');
