@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Window;
 import android.widget.ProgressBar;
+import android.widget.Switch;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.Context;
@@ -84,8 +85,22 @@ public class MainActivity extends AppCompatActivity {
     private Button btnScanBluetooth;
     private Button btnScanUsb;
     private Button btnRefreshNativePrinters;
+    private Button btnScanLan;
     private Button btnAddLanPrinter;
     private Button btnConnectRelay;
+    private Button btnRefreshJobs;
+    private Button btnClearJobs;
+    private Button btnGeneratePairCode;
+    private Button btnRefreshClients;
+    private Button btnRefreshVirtual;
+    private Button btnSaveNativeSettings;
+    private LinearLayout containerNativeJobs;
+    private LinearLayout containerNativeClients;
+    private LinearLayout containerNativeVirtual;
+    private TextView tvGeneratedPairCode;
+    private Switch swUseSsl;
+    private Switch swCustomProtocol;
+    private Switch swMdns;
     private EditText etRelayPairCode;
     private EditText etRelaySocketUrl;
     private TextView tvRelayBadge;
@@ -133,8 +148,22 @@ public class MainActivity extends AppCompatActivity {
         btnScanBluetooth = findViewById(R.id.btnScanBluetooth);
         btnScanUsb = findViewById(R.id.btnScanUsb);
         btnRefreshNativePrinters = findViewById(R.id.btnRefreshNativePrinters);
+        btnScanLan = findViewById(R.id.btnScanLan);
         btnAddLanPrinter = findViewById(R.id.btnAddLanPrinter);
         btnConnectRelay = findViewById(R.id.btnConnectRelay);
+        btnRefreshJobs = findViewById(R.id.btnRefreshJobs);
+        btnClearJobs = findViewById(R.id.btnClearJobs);
+        btnGeneratePairCode = findViewById(R.id.btnGeneratePairCode);
+        btnRefreshClients = findViewById(R.id.btnRefreshClients);
+        btnRefreshVirtual = findViewById(R.id.btnRefreshVirtual);
+        btnSaveNativeSettings = findViewById(R.id.btnSaveNativeSettings);
+        containerNativeJobs = findViewById(R.id.containerNativeJobs);
+        containerNativeClients = findViewById(R.id.containerNativeClients);
+        containerNativeVirtual = findViewById(R.id.containerNativeVirtual);
+        tvGeneratedPairCode = findViewById(R.id.tvGeneratedPairCode);
+        swUseSsl = findViewById(R.id.swUseSsl);
+        swCustomProtocol = findViewById(R.id.swCustomProtocol);
+        swMdns = findViewById(R.id.swMdns);
         etRelayPairCode = findViewById(R.id.etRelayPairCode);
         etRelaySocketUrl = findViewById(R.id.etRelaySocketUrl);
         tvRelayBadge = findViewById(R.id.tvRelayBadge);
@@ -248,7 +277,16 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        btnScanLan.setOnClickListener(v -> scanLanPrintersNative());
+        btnRefreshJobs.setOnClickListener(v -> refreshJobsNative());
+        btnClearJobs.setOnClickListener(v -> clearJobsNative());
+        btnGeneratePairCode.setOnClickListener(v -> generatePairCodeNative());
+        btnRefreshClients.setOnClickListener(v -> refreshClientsNative());
+        btnRefreshVirtual.setOnClickListener(v -> refreshVirtualLabNative());
+        btnSaveNativeSettings.setOnClickListener(v -> saveNativeProtocolSettings());
+
         loadRelayStateNative();
+        loadNativeProtocolSettings();
 
         // Initial native hardware scan
         scanUsbAndRender();
@@ -1150,7 +1188,7 @@ public class MainActivity extends AppCompatActivity {
 
                                 Button btnPrint = new Button(MainActivity.this);
                                 btnPrint.setText("TEST");
-                                btnPrint.setTextSize(11);
+                                btnPrint.setTextSize(10);
                                 btnPrint.setTextColor(0xFFFFFFFF);
                                 btnPrint.setBackgroundColor(0xFF4F46E5);
                                 btnPrint.setOnClickListener(new View.OnClickListener() {
@@ -1181,6 +1219,19 @@ public class MainActivity extends AppCompatActivity {
                                     }
                                 });
                                 row.addView(btnPrint);
+
+                                Button btnDiag = new Button(MainActivity.this);
+                                btnDiag.setText("NLM");
+                                btnDiag.setTextSize(10);
+                                btnDiag.setTextColor(0xFF0F172A);
+                                btnDiag.setBackgroundColor(0xFFE2E8F0);
+                                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                                dlp.setMargins(8, 0, 0, 0);
+                                btnDiag.setLayoutParams(dlp);
+                                btnDiag.setOnClickListener(v -> runNlmDiagnosisNative(pid, pname));
+                                row.addView(btnDiag);
+
                                 containerSavedPrinters.addView(row);
                             }
                         }
@@ -1340,6 +1391,399 @@ public class MainActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("CANCEL", null)
                 .show();
+    }
+
+    private void runNlmDiagnosisNative(final String printerId, final String printerName) {
+        Toast.makeText(this, "Running NLM Diagnosis on " + printerName + "...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/diagnostics/printer/" + Uri.encode(printerId));
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(4000);
+                java.util.Scanner s = new java.util.Scanner(conn.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                String status = res.optString("status", "UNKNOWN");
+                JSONObject diag = res.optJSONObject("diagnosis");
+                String title = diag != null ? diag.optString("title", status) : status;
+                String cause = diag != null ? diag.optString("possibleCause", "") : "";
+                String fix = diag != null ? diag.optString("recommendedAction", "") : "";
+                final String msg = "Status: " + status + "\n\n" + title
+                        + (cause.isEmpty() ? "" : "\n\nCause: " + cause)
+                        + (fix.isEmpty() ? "" : "\n\nFix: " + fix);
+                runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("NLM Diagnosis: " + printerName)
+                        .setMessage(msg)
+                        .setPositiveButton("OK", null)
+                        .show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "NLM error: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void scanLanPrintersNative() {
+        btnScanLan.setEnabled(false);
+        btnScanLan.setText("SCANNING...");
+        Toast.makeText(this, "Scanning LAN subnets (9100/631/515)...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/printers/discover");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.getOutputStream().write("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                java.util.Scanner s = new java.util.Scanner(conn.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                final JSONArray found = res.optJSONArray("printers");
+                runOnUiThread(() -> {
+                    btnScanLan.setEnabled(true);
+                    btnScanLan.setText("SCAN LAN");
+                    if (found == null || found.length() == 0) {
+                        Toast.makeText(MainActivity.this, "No LAN printers found on subnet.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    containerSavedPrinters.removeAllViews();
+                    for (int i = 0; i < found.length(); i++) {
+                        JSONObject p = found.optJSONObject(i);
+                        if (p == null) continue;
+                        final String ip = p.optString("ip");
+                        final int port = p.optInt("port", 9100);
+                        final String proto = p.optString("protocol", "ESC/POS");
+
+                        LinearLayout row = new LinearLayout(MainActivity.this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                        row.setBackgroundColor(0xFFF0FDF4);
+                        row.setPadding(20, 14, 20, 14);
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        rlp.setMargins(0, 0, 0, 10);
+                        row.setLayoutParams(rlp);
+
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                        tv.setText(ip + ":" + port + " (" + proto + ")");
+                        tv.setTextColor(0xFF0F172A);
+                        tv.setTextSize(12);
+                        row.addView(tv);
+
+                        Button btnSave = new Button(MainActivity.this);
+                        btnSave.setText("SAVE");
+                        btnSave.setTextSize(10);
+                        btnSave.setTextColor(0xFFFFFFFF);
+                        btnSave.setBackgroundColor(0xFF059669);
+                        btnSave.setOnClickListener(v -> {
+                            new Thread(() -> {
+                                try {
+                                    URL pu = new URL("http://127.0.0.1:" + currentPort + "/api/v1/printers");
+                                    HttpURLConnection pc = (HttpURLConnection) pu.openConnection();
+                                    pc.setRequestMethod("POST");
+                                    pc.setRequestProperty("Content-Type", "application/json");
+                                    pc.setDoOutput(true);
+                                    JSONObject b = new JSONObject();
+                                    b.put("id", "lan_" + ip.replace(".", "_"));
+                                    b.put("name", "LAN Printer " + ip);
+                                    b.put("connection_type", "network");
+                                    b.put("host", ip);
+                                    b.put("port", port);
+                                    b.put("role", "CASHIER");
+                                    pc.getOutputStream().write(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                    pc.getResponseCode();
+                                    runOnUiThread(() -> {
+                                        Toast.makeText(MainActivity.this, "Saved " + ip, Toast.LENGTH_SHORT).show();
+                                        refreshSavedPrintersNative();
+                                    });
+                                } catch (Exception ignored) {}
+                            }).start();
+                        });
+                        row.addView(btnSave);
+                        containerSavedPrinters.addView(row);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btnScanLan.setEnabled(true);
+                    btnScanLan.setText("SCAN LAN");
+                    Toast.makeText(MainActivity.this, "Start Print Service first.", Toast.LENGTH_SHORT).show();
+                });
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void refreshJobsNative() {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/jobs?limit=15");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2000);
+                java.util.Scanner s = new java.util.Scanner(conn.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                final JSONArray jobs = res.optJSONArray("jobs");
+                runOnUiThread(() -> {
+                    containerNativeJobs.removeAllViews();
+                    if (jobs == null || jobs.length() == 0) {
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setText("No print jobs recorded yet.");
+                        tv.setTextColor(0xFF64748B);
+                        tv.setTextSize(12);
+                        containerNativeJobs.addView(tv);
+                        return;
+                    }
+                    for (int i = 0; i < jobs.length(); i++) {
+                        JSONObject j = jobs.optJSONObject(i);
+                        if (j == null) continue;
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setBackgroundColor(0xFFF8FAFC);
+                        tv.setPadding(18, 12, 18, 12);
+                        tv.setText(j.optString("job_id") + " • " + j.optString("status") + "\nPrinter: " + j.optString("printer_id") + " (" + j.optString("document_type") + ")");
+                        tv.setTextColor(0xFF0F172A);
+                        tv.setTextSize(11);
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        lp.setMargins(0, 0, 0, 8);
+                        tv.setLayoutParams(lp);
+                        containerNativeJobs.addView(tv);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Start Print Service to view jobs.", Toast.LENGTH_SHORT).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void clearJobsNative() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/jobs/clear");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                c.setRequestMethod("POST");
+                c.getResponseCode();
+                runOnUiThread(() -> {
+                    Toast.makeText(MainActivity.this, "Print history cleared.", Toast.LENGTH_SHORT).show();
+                    refreshJobsNative();
+                });
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private void generatePairCodeNative() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/pair/start");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setDoOutput(true);
+                c.getOutputStream().write("{\"ttlSeconds\":300}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                java.util.Scanner s = new java.util.Scanner(c.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                final String code = res.optString("code", "");
+                final String uri = res.optString("uri", "");
+                runOnUiThread(() -> {
+                    tvGeneratedPairCode.setVisibility(View.VISIBLE);
+                    tvGeneratedPairCode.setText("One-Time Pair Code: " + code + "\nURI: " + uri + "\n(Valid for 5 minutes)");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Start Print Service first.", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void refreshClientsNative() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/clients");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                java.util.Scanner s = new java.util.Scanner(c.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                final JSONArray clients = res.optJSONArray("clients");
+                runOnUiThread(() -> {
+                    containerNativeClients.removeAllViews();
+                    if (clients == null || clients.length() == 0) {
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setText("No paired POS clients yet.");
+                        tv.setTextColor(0xFF64748B);
+                        tv.setTextSize(12);
+                        containerNativeClients.addView(tv);
+                        return;
+                    }
+                    for (int i = 0; i < clients.length(); i++) {
+                        JSONObject cl = clients.optJSONObject(i);
+                        if (cl == null) continue;
+                        final String cid = cl.optString("id");
+                        final boolean revoked = cl.optBoolean("revoked", false);
+
+                        LinearLayout row = new LinearLayout(MainActivity.this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                        row.setBackgroundColor(0xFFF8FAFC);
+                        row.setPadding(18, 12, 18, 12);
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        rlp.setMargins(0, 0, 0, 8);
+                        row.setLayoutParams(rlp);
+
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                        tv.setText(cl.optString("name", cid) + " (" + cid + ")" + (revoked ? " [REVOKED]" : " [ACTIVE]"));
+                        tv.setTextColor(0xFF0F172A);
+                        tv.setTextSize(12);
+                        row.addView(tv);
+
+                        if (!revoked) {
+                            Button btnRevoke = new Button(MainActivity.this);
+                            btnRevoke.setText("REVOKE");
+                            btnRevoke.setTextSize(10);
+                            btnRevoke.setTextColor(0xFFDC2626);
+                            btnRevoke.setBackgroundColor(0xFFFEE2E2);
+                            btnRevoke.setOnClickListener(v -> new Thread(() -> {
+                                try {
+                                    URL ru = new URL("http://127.0.0.1:" + currentPort + "/api/v1/clients/" + Uri.encode(cid) + "/revoke");
+                                    HttpURLConnection rc = (HttpURLConnection) ru.openConnection();
+                                    rc.setRequestMethod("POST");
+                                    rc.getResponseCode();
+                                    runOnUiThread(this::refreshClientsNative);
+                                } catch (Exception ignored) {}
+                            }).start());
+                            row.addView(btnRevoke);
+                        }
+                        containerNativeClients.addView(row);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Start Print Service to view clients.", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void refreshVirtualLabNative() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/virtual-printers");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                java.util.Scanner s = new java.util.Scanner(c.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                final JSONArray vps = res.optJSONArray("printers");
+                runOnUiThread(() -> {
+                    containerNativeVirtual.removeAllViews();
+                    if (vps == null || vps.length() == 0) return;
+                    for (int i = 0; i < vps.length(); i++) {
+                        JSONObject vp = vps.optJSONObject(i);
+                        if (vp == null) continue;
+                        final String vpid = vp.optString("id");
+                        final String state = vp.optString("simulatedState", "ONLINE");
+
+                        LinearLayout row = new LinearLayout(MainActivity.this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                        row.setBackgroundColor(0xFFF8FAFC);
+                        row.setPadding(18, 12, 18, 12);
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        rlp.setMargins(0, 0, 0, 8);
+                        row.setLayoutParams(rlp);
+
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                        tv.setText(vpid + " (" + vp.optInt("paper_width", 80) + "mm)\nState: " + state + " • Previews: " + vp.optInt("previewCount", 0));
+                        tv.setTextColor(0xFF0F172A);
+                        tv.setTextSize(11);
+                        row.addView(tv);
+
+                        Button btnTestVp = new Button(MainActivity.this);
+                        btnTestVp.setText("TEST");
+                        btnTestVp.setTextSize(10);
+                        btnTestVp.setTextColor(0xFFFFFFFF);
+                        btnTestVp.setBackgroundColor(0xFF4F46E5);
+                        btnTestVp.setOnClickListener(v -> new Thread(() -> {
+                            try {
+                                URL pu = new URL("http://127.0.0.1:" + currentPort + "/api/v1/print");
+                                HttpURLConnection pc = (HttpURLConnection) pu.openConnection();
+                                pc.setRequestMethod("POST");
+                                pc.setRequestProperty("Content-Type", "application/json");
+                                pc.setDoOutput(true);
+                                JSONObject b = new JSONObject();
+                                b.put("printerId", vpid);
+                                b.put("text", "VIRTUAL LAB RECEIPT\nTarget: " + vpid + "\nTime: " + new java.util.Date());
+                                pc.getOutputStream().write(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                java.util.Scanner ps = new java.util.Scanner(pc.getInputStream()).useDelimiter("\\A");
+                                JSONObject pr = new JSONObject(ps.hasNext() ? ps.next() : "{}");
+                                JSONObject rObj = pr.optJSONObject("result");
+                                final String preview = rObj != null ? rObj.optString("previewText", pr.toString()) : pr.toString();
+                                runOnUiThread(() -> {
+                                    new AlertDialog.Builder(MainActivity.this)
+                                            .setTitle("Virtual Receipt: " + vpid)
+                                            .setMessage(preview)
+                                            .setPositiveButton("OK", null)
+                                            .show();
+                                    refreshVirtualLabNative();
+                                });
+                            } catch (Exception ex) {
+                                runOnUiThread(() -> Toast.makeText(MainActivity.this, ex.getMessage(), Toast.LENGTH_SHORT).show());
+                            }
+                        }).start());
+                        row.addView(btnTestVp);
+                        containerNativeVirtual.addView(row);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Start Print Service to load Virtual Lab.", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void loadNativeProtocolSettings() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/settings");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                c.setConnectTimeout(1500);
+                java.util.Scanner s = new java.util.Scanner(c.getInputStream()).useDelimiter("\\A");
+                JSONObject res = new JSONObject(s.hasNext() ? s.next() : "{}");
+                JSONObject st = res.optJSONObject("settings");
+                if (st != null) {
+                    runOnUiThread(() -> {
+                        swUseSsl.setChecked(st.optBoolean("useSsl", false));
+                        swCustomProtocol.setChecked(st.optBoolean("enableCustomProtocol", false));
+                        swMdns.setChecked(st.optBoolean("enableMdns", true));
+                    });
+                }
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private void saveNativeProtocolSettings() {
+        new Thread(() -> {
+            try {
+                URL url = new URL("http://127.0.0.1:" + currentPort + "/api/v1/settings");
+                HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setDoOutput(true);
+                JSONObject b = new JSONObject();
+                b.put("useSsl", swUseSsl.isChecked());
+                b.put("enableCustomProtocol", swCustomProtocol.isChecked());
+                b.put("enableMdns", swMdns.isChecked());
+                c.getOutputStream().write(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                c.getResponseCode();
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "Protocol settings saved! Restart service if SSL changed.", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Start Print Service first.", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
     }
 
     @Override

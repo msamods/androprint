@@ -136155,7 +136155,7 @@ var require_package4 = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "androprint",
-      version: "3.0.3",
+      version: "3.0.4",
       description: "Next-Gen ESC/POS Cloud Print Server & Relay with Web Management Dashboard",
       license: "SEE LICENSE IN LICENSE.md",
       private: false,
