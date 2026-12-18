@@ -42,7 +42,8 @@ const https = require("https");
 const multer = require("multer");
 const { ThermalPrinter, PrinterTypes } = require("node-thermal-printer");
 const QRCode = require("qrcode");
-const { Jimp } = require("jimp");
+let Jimp = null;
+try { ({ Jimp } = require("jimp")); } catch (e) { console.warn("Jimp library not loaded:", e.message); }
 const { PNG } = require("pngjs");
 
 let mqtt = null;
@@ -73,20 +74,22 @@ const VirtualPrinterLab = require("./core/virtual_lab");
 const { CloudSocketRelay, MdnsResponder } = require("./core/cloud_socket");
 const mountV1Platform = require("./core/v1_router");
 
-const logger = new SystemLogger(__dirname);
-const diagnostics = new DiagnosticEngine(__dirname, logger);
-const cloudflare = new CloudflareManager(__dirname, logger);
+const WRITABLE_DIR = process.pkg ? path.dirname(process.execPath) : __dirname;
+
+const logger = new SystemLogger(WRITABLE_DIR);
+const diagnostics = new DiagnosticEngine(WRITABLE_DIR, logger);
+const cloudflare = new CloudflareManager(WRITABLE_DIR, logger);
 
 // Auto-ensure high-security SSL certificate for localhost & LAN with SAN
 try {
-  ensureSSLCertificates(__dirname);
+  ensureSSLCertificates(WRITABLE_DIR);
 } catch (e) {
   logger.warn("SSL", "Certificate auto-generation note: " + e.message);
 }
 
 // SSL / HTTPS Setup
-const SSL_KEY_PATH = process.env.SSL_KEY_PATH || path.join(__dirname, "server.key");
-const SSL_CERT_PATH = process.env.SSL_CERT_PATH || path.join(__dirname, "server.cert");
+const SSL_KEY_PATH = process.env.SSL_KEY_PATH || path.join(WRITABLE_DIR, "server.key");
+const SSL_CERT_PATH = process.env.SSL_CERT_PATH || path.join(WRITABLE_DIR, "server.cert");
 const USE_SSL = (process.env.USE_SSL === "true" && fs.existsSync(SSL_KEY_PATH) && fs.existsSync(SSL_CERT_PATH));
 
 let server;
@@ -115,7 +118,7 @@ server.on("connection", (socket) => {
   socket.once("close", () => activeSockets.delete(socket));
 });
 
-const DATA_DIR = __dirname;
+const DATA_DIR = WRITABLE_DIR;
 const PRINTER_FILE = path.join(DATA_DIR, "printer.json");
 const CLIENT_FILE = path.join(DATA_DIR, "clients.json");
 const SERVER_ID_FILE = path.join(DATA_DIR, "server.id");
@@ -128,7 +131,7 @@ const MQTT_CONFIG_FILE = path.join(DATA_DIR, "mqtt-config.json");
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: true, limit: "25mb" }));
-app.use(express.static("public"));
+app.use(express.static(path.join(__dirname, "public")));
 
 /* ============ SERVER START TIME ============ */
 const SERVER_START = Date.now();
@@ -3979,7 +3982,7 @@ app.post("/api/system/update", async (req, res) => {
 
 /* ============ v3.0 UNIVERSAL PLATFORM INITIALIZATION ============ */
 
-const db = new AndroPrintDatabase(__dirname, logger);
+const db = new AndroPrintDatabase(WRITABLE_DIR, logger, __dirname);
 const apProtocol = new APProtocolEngine(db, logger, broadcast);
 const nlmDiagnostics = new NLMDiagnosticsEngine(db, logger, broadcast);
 const virtualLab = new VirtualPrinterLab(db, broadcast);
@@ -4109,7 +4112,7 @@ cloudSocket.on("message", async (msg) => {
 });
 
 mountV1Platform(app, {
-  baseDir: __dirname,
+  baseDir: WRITABLE_DIR,
   db,
   ap: apProtocol,
   nlm: nlmDiagnostics,

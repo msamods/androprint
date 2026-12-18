@@ -10,8 +10,9 @@ const fs = require('fs');
 const path = require('path');
 
 class AndroPrintDatabase {
-  constructor(baseDir = __dirname, logger = null) {
+  constructor(baseDir = __dirname, logger = null, assetDir = null) {
     this.baseDir = baseDir;
+    this.assetDir = assetDir || baseDir;
     this.logger = logger;
     this.dbPath = path.join(baseDir, 'androprint.db');
     this.db = null;
@@ -32,6 +33,8 @@ class AndroPrintDatabase {
       const initSqlJs = require('sql.js');
       const wasmCandidates = [
         path.join(this.baseDir, 'sql-wasm.wasm'),
+        path.join(this.assetDir, 'sql-wasm.wasm'),
+        path.join(this.assetDir, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
         path.join(this.baseDir, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
         path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
         path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm')

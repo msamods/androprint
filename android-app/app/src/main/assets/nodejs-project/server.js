@@ -134635,8 +134635,9 @@ var require_database = __commonJS({
     var fs4 = require("fs");
     var path2 = require("path");
     var AndroPrintDatabase2 = class {
-      constructor(baseDir = __dirname, logger2 = null) {
+      constructor(baseDir = __dirname, logger2 = null, assetDir = null) {
         this.baseDir = baseDir;
+        this.assetDir = assetDir || baseDir;
         this.logger = logger2;
         this.dbPath = path2.join(baseDir, "androprint.db");
         this.db = null;
@@ -134655,6 +134656,8 @@ var require_database = __commonJS({
           const initSqlJs = require_sql_wasm();
           const wasmCandidates = [
             path2.join(this.baseDir, "sql-wasm.wasm"),
+            path2.join(this.assetDir, "sql-wasm.wasm"),
+            path2.join(this.assetDir, "node_modules", "sql.js", "dist", "sql-wasm.wasm"),
             path2.join(this.baseDir, "node_modules", "sql.js", "dist", "sql-wasm.wasm"),
             path2.join(__dirname, "..", "node_modules", "sql.js", "dist", "sql-wasm.wasm"),
             path2.join(process.cwd(), "node_modules", "sql.js", "dist", "sql-wasm.wasm")
@@ -136155,7 +136158,7 @@ var require_package4 = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "androprint",
-      version: "3.0.4",
+      version: "3.0.5",
       description: "Next-Gen ESC/POS Cloud Print Server & Relay with Web Management Dashboard",
       license: "SEE LICENSE IN LICENSE.md",
       private: false,
@@ -136704,7 +136707,12 @@ var https = require("https");
 var multer = require_multer();
 var { ThermalPrinter, PrinterTypes } = require_node_thermal_printer();
 var QRCode = require_lib6();
-var { Jimp } = require_commonjs30();
+var Jimp = null;
+try {
+  ({ Jimp } = require_commonjs30());
+} catch (e) {
+  console.warn("Jimp library not loaded:", e.message);
+}
 var { PNG } = require_png();
 var mqtt = null;
 try {
@@ -136736,16 +136744,17 @@ var NLMDiagnosticsEngine = require_nlm_diagnostics();
 var VirtualPrinterLab = require_virtual_lab();
 var { CloudSocketRelay, MdnsResponder } = require_cloud_socket();
 var mountV1Platform = require_v1_router();
-var logger = new SystemLogger(__dirname);
-var diagnostics = new DiagnosticEngine(__dirname, logger);
-var cloudflare = new CloudflareManager(__dirname, logger);
+var WRITABLE_DIR = process.pkg ? path.dirname(process.execPath) : __dirname;
+var logger = new SystemLogger(WRITABLE_DIR);
+var diagnostics = new DiagnosticEngine(WRITABLE_DIR, logger);
+var cloudflare = new CloudflareManager(WRITABLE_DIR, logger);
 try {
-  ensureSSLCertificates(__dirname);
+  ensureSSLCertificates(WRITABLE_DIR);
 } catch (e) {
   logger.warn("SSL", "Certificate auto-generation note: " + e.message);
 }
-var SSL_KEY_PATH = process.env.SSL_KEY_PATH || path.join(__dirname, "server.key");
-var SSL_CERT_PATH = process.env.SSL_CERT_PATH || path.join(__dirname, "server.cert");
+var SSL_KEY_PATH = process.env.SSL_KEY_PATH || path.join(WRITABLE_DIR, "server.key");
+var SSL_CERT_PATH = process.env.SSL_CERT_PATH || path.join(WRITABLE_DIR, "server.cert");
 var USE_SSL = process.env.USE_SSL === "true" && fs3.existsSync(SSL_KEY_PATH) && fs3.existsSync(SSL_CERT_PATH);
 var server;
 function createHttpOrHttpsServer() {
@@ -136769,7 +136778,7 @@ server.on("connection", (socket) => {
   activeSockets.add(socket);
   socket.once("close", () => activeSockets.delete(socket));
 });
-var DATA_DIR = __dirname;
+var DATA_DIR = WRITABLE_DIR;
 var PRINTER_FILE = path.join(DATA_DIR, "printer.json");
 var CLIENT_FILE = path.join(DATA_DIR, "clients.json");
 var SERVER_ID_FILE = path.join(DATA_DIR, "server.id");
@@ -136781,7 +136790,7 @@ var MQTT_CONFIG_FILE = path.join(DATA_DIR, "mqtt-config.json");
 app.use(cors());
 app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: true, limit: "25mb" }));
-app.use(express.static("public"));
+app.use(express.static(path.join(__dirname, "public")));
 var SERVER_START = Date.now();
 var printJobs = [];
 var MAX_JOBS = 200;
@@ -140110,7 +140119,7 @@ app.post("/api/system/update", async (req, res) => {
     latest: "2.0.0"
   });
 });
-var db = new AndroPrintDatabase(__dirname, logger);
+var db = new AndroPrintDatabase(WRITABLE_DIR, logger, __dirname);
 var apProtocol = new APProtocolEngine(db, logger, broadcast);
 var nlmDiagnostics = new NLMDiagnosticsEngine(db, logger, broadcast);
 var virtualLab = new VirtualPrinterLab(db, broadcast);
@@ -140235,7 +140244,7 @@ cloudSocket.on("message", async (msg) => {
   }
 });
 mountV1Platform(app, {
-  baseDir: __dirname,
+  baseDir: WRITABLE_DIR,
   db,
   ap: apProtocol,
   nlm: nlmDiagnostics,
