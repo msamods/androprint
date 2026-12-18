@@ -2,7 +2,12 @@ package com.msamods.androprint;
 
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.ProgressDialog;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Window;
+import android.widget.ProgressBar;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.Context;
@@ -602,17 +607,43 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showUpdateDialog(final String newVersion, String notes, final String downloadUrl) {
-        new AlertDialog.Builder(this)
-                .setTitle("🚀 New Version Available: v" + newVersion)
-                .setMessage("A new update is available on GitHub with fixes and improvements.\n\nWould you like to download and install this update inside the app now?")
-                .setPositiveButton("DOWNLOAD & INSTALL", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        downloadAndInstallApk(downloadUrl, newVersion);
-                    }
-                })
-                .setNegativeButton("LATER", null)
-                .show();
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(R.layout.dialog_update_available);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.90);
+            dialog.getWindow().setLayout(width, LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+
+        TextView tvTitle = dialog.findViewById(R.id.tvUpdateTitle);
+        TextView tvSubtitle = dialog.findViewById(R.id.tvUpdateSubtitle);
+        TextView tvNotes = dialog.findViewById(R.id.tvUpdateNotes);
+        Button btnLater = dialog.findViewById(R.id.btnUpdateLater);
+        Button btnNow = dialog.findViewById(R.id.btnUpdateNow);
+
+        tvTitle.setText("AndroPrint v" + newVersion);
+        tvSubtitle.setText("Installed: v" + currentAppVersion);
+        tvNotes.setText((notes != null && !notes.trim().isEmpty())
+                ? notes.trim()
+                : "New features, performance improvements, and stability fixes.");
+
+        btnLater.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        btnNow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+                downloadAndInstallApk(downloadUrl, newVersion);
+            }
+        });
+
+        dialog.show();
     }
 
     private void downloadAndInstallApk(final String downloadUrl, final String version) {
@@ -636,13 +667,27 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        final ProgressDialog progressDialog = new ProgressDialog(this);
-        progressDialog.setTitle("Downloading AndroPrint v" + version);
-        progressDialog.setMessage("Downloading APK package from GitHub releases...");
-        progressDialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        progressDialog.setIndeterminate(false);
-        progressDialog.setMax(100);
+        final Dialog progressDialog = new Dialog(this);
+        progressDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        progressDialog.setContentView(R.layout.dialog_update_progress);
         progressDialog.setCancelable(false);
+        if (progressDialog.getWindow() != null) {
+            progressDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.88);
+            progressDialog.getWindow().setLayout(width, LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+
+        final TextView tvDownloadTitle = progressDialog.findViewById(R.id.tvDownloadTitle);
+        final TextView tvDownloadStatus = progressDialog.findViewById(R.id.tvDownloadStatus);
+        final ProgressBar pbDownloadProgress = progressDialog.findViewById(R.id.pbDownloadProgress);
+        final TextView tvDownloadPercent = progressDialog.findViewById(R.id.tvDownloadPercent);
+        final TextView tvDownloadBytes = progressDialog.findViewById(R.id.tvDownloadBytes);
+
+        tvDownloadTitle.setText("Updating to v" + version);
+        tvDownloadStatus.setText("Downloading AndroPrint package...");
+        pbDownloadProgress.setProgress(0);
+        tvDownloadPercent.setText("0%");
+        tvDownloadBytes.setText("0.0 MB");
         progressDialog.show();
 
         new Thread(new Runnable() {
@@ -676,14 +721,23 @@ public class MainActivity extends AppCompatActivity {
                     byte[] data = new byte[8192];
                     long total = 0;
                     int count;
+                    long lastUiUpdate = 0;
                     while ((count = input.read(data)) != -1) {
                         total += count;
-                        if (fileLength > 0) {
-                            final int progress = (int) (total * 100 / fileLength);
+                        final long currentTotal = total;
+                        long now = System.currentTimeMillis();
+                        if (now - lastUiUpdate > 80 || (fileLength > 0 && currentTotal >= fileLength)) {
+                            lastUiUpdate = now;
+                            final int progress = fileLength > 0 ? (int) (currentTotal * 100 / fileLength) : 0;
+                            final String bytesLabel = fileLength > 0
+                                    ? String.format(java.util.Locale.US, "%.1f / %.1f MB", currentTotal / (1024.0 * 1024.0), fileLength / (1024.0 * 1024.0))
+                                    : String.format(java.util.Locale.US, "%.1f MB", currentTotal / (1024.0 * 1024.0));
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    progressDialog.setProgress(progress);
+                                    pbDownloadProgress.setProgress(progress);
+                                    tvDownloadPercent.setText(progress + "%");
+                                    tvDownloadBytes.setText(bytesLabel);
                                 }
                             });
                         }
@@ -697,6 +751,7 @@ public class MainActivity extends AppCompatActivity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            tvDownloadStatus.setText("Launching installer...");
                             progressDialog.dismiss();
                             installDownloadedApk(apkFile);
                         }
