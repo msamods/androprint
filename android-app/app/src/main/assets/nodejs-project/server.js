@@ -136158,7 +136158,7 @@ var require_package4 = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "androprint",
-      version: "3.0.5",
+      version: "3.0.6",
       description: "Next-Gen ESC/POS Cloud Print Server & Relay with Web Management Dashboard",
       license: "SEE LICENSE IN LICENSE.md",
       private: false,
@@ -136345,7 +136345,12 @@ var require_v1_router = __commonJS({
         };
         if (db2 && db2.ready) db2.upsertPrinter(printer);
         const list = loadPrintersCompat().filter((x) => x.id !== printer.id);
-        list.push({ ...printer, ip: printer.host, type: printer.connection_type });
+        list.push({
+          ...printer,
+          ip: printer.host,
+          type: printer.connection_type,
+          connection: { ip: printer.host, port: printer.port }
+        });
         savePrintersCompat(list);
         res.json({ success: true, printer });
       });
@@ -140176,9 +140181,15 @@ function dispatchToAndroidNativeBridge(printer, text) {
 async function executeLocalPrintV3(body = {}) {
   const targetRole = body.role || body.target || body.printer && body.printer.role;
   const rawPrinterId = body.printerId || body.printer && body.printer.printerId || "auto";
-  const printer = await resolvePrinterForJob(rawPrinterId, targetRole);
+  let printer = db && db.ready && rawPrinterId && rawPrinterId !== "auto" ? db.getPrinter(rawPrinterId) : null;
+  if (!printer) {
+    printer = await resolvePrinterForJob(rawPrinterId, targetRole);
+  }
   if (!printer) {
     return { success: false, error: "No active printer found or all printers disabled" };
+  }
+  if (!printer.connection && (printer.host || printer.ip)) {
+    printer.connection = { ip: printer.host || printer.ip, port: printer.port || 9100 };
   }
   if (printer.is_virtual || printer.connection_type === "virtual") {
     return virtualLab.simulatePrint(printer, body);

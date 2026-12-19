@@ -191,7 +191,12 @@ function mountV1Platform(app, ctx) {
 
     if (db && db.ready) db.upsertPrinter(printer);
     const list = loadPrintersCompat().filter((x) => x.id !== printer.id);
-    list.push({ ...printer, ip: printer.host, type: printer.connection_type });
+    list.push({
+      ...printer,
+      ip: printer.host,
+      type: printer.connection_type,
+      connection: { ip: printer.host, port: printer.port }
+    });
     savePrintersCompat(list);
 
     res.json({ success: true, printer });

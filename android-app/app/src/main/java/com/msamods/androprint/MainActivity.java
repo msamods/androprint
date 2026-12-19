@@ -1052,17 +1052,18 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, 12, 0, 0);
+        actions.setPadding(0, 14, 0, 0);
 
-        Button btnTest = new Button(this);
+        final Button btnTest = new Button(this);
         btnTest.setText("TEST PRINT");
         btnTest.setTextSize(11);
         btnTest.setTextColor(0xFFFFFFFF);
         btnTest.setBackgroundColor(0xFF4F46E5);
+        btnTest.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         btnTest.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                runNativeHardwareTestPrint(dev);
+                runNativeHardwareTestPrint(dev, btnTest);
             }
         });
 
@@ -1071,9 +1072,8 @@ public class MainActivity extends AppCompatActivity {
         btnSave.setTextSize(11);
         btnSave.setTextColor(0xFFFFFFFF);
         btnSave.setBackgroundColor(0xFF059669);
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        saveLp.setMargins(16, 0, 0, 0);
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        saveLp.setMargins(12, 0, 0, 0);
         btnSave.setLayoutParams(saveLp);
         btnSave.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1109,7 +1109,11 @@ public class MainActivity extends AppCompatActivity {
         return row;
     }
 
-    private void runNativeHardwareTestPrint(final NativeHardwarePrinter.HardwareDeviceInfo dev) {
+    private void runNativeHardwareTestPrint(final NativeHardwarePrinter.HardwareDeviceInfo dev, final Button btnTest) {
+        if (btnTest != null) {
+            btnTest.setEnabled(false);
+            btnTest.setText("PRINTING...");
+        }
         Toast.makeText(this, "Printing to " + dev.name + "...", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override
@@ -1121,6 +1125,10 @@ public class MainActivity extends AppCompatActivity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        if (btnTest != null) {
+                            btnTest.setEnabled(true);
+                            btnTest.setText("TEST PRINT");
+                        }
                         if (err == null) {
                             appendLog("[NATIVE PRINT OK] " + dev.type.toUpperCase() + " -> " + dev.name);
                             Toast.makeText(MainActivity.this, "Native Test Print Sent!", Toast.LENGTH_SHORT).show();
@@ -1170,68 +1178,86 @@ public class MainActivity extends AppCompatActivity {
                                 final boolean ponline = p.optBoolean("online", false);
 
                                 LinearLayout row = new LinearLayout(MainActivity.this);
-                                row.setOrientation(LinearLayout.HORIZONTAL);
-                                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                                row.setOrientation(LinearLayout.VERTICAL);
                                 row.setBackgroundColor(0xFFF8FAFC);
-                                row.setPadding(20, 14, 20, 14);
+                                row.setPadding(22, 16, 22, 16);
                                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                                rlp.setMargins(0, 0, 0, 10);
+                                rlp.setMargins(0, 0, 0, 12);
                                 row.setLayoutParams(rlp);
 
                                 TextView info = new TextView(MainActivity.this);
-                                info.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                                 info.setText(pname + " (" + ptype.toUpperCase() + ")\n" + phost + (ponline ? " • ONLINE" : ""));
                                 info.setTextColor(0xFF0F172A);
                                 info.setTextSize(12);
                                 row.addView(info);
 
-                                Button btnPrint = new Button(MainActivity.this);
-                                btnPrint.setText("TEST");
-                                btnPrint.setTextSize(10);
+                                LinearLayout btnRow = new LinearLayout(MainActivity.this);
+                                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                                btnRow.setPadding(0, 12, 0, 0);
+
+                                final Button btnPrint = new Button(MainActivity.this);
+                                btnPrint.setText("TEST PRINT");
+                                btnPrint.setTextSize(11);
                                 btnPrint.setTextColor(0xFFFFFFFF);
                                 btnPrint.setBackgroundColor(0xFF4F46E5);
+                                btnPrint.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                                 btnPrint.setOnClickListener(new View.OnClickListener() {
                                     @Override
                                     public void onClick(View v) {
+                                        btnPrint.setEnabled(false);
+                                        btnPrint.setText("PRINTING...");
                                         new Thread(new Runnable() {
                                             @Override
                                             public void run() {
+                                                HttpURLConnection pc = null;
                                                 try {
                                                     URL pu = new URL("http://127.0.0.1:" + currentPort + "/api/v1/print");
-                                                    HttpURLConnection pc = (HttpURLConnection) pu.openConnection();
+                                                    pc = (HttpURLConnection) pu.openConnection();
                                                     pc.setRequestMethod("POST");
                                                     pc.setRequestProperty("Content-Type", "application/json");
+                                                    pc.setConnectTimeout(4000);
+                                                    pc.setReadTimeout(8000);
                                                     pc.setDoOutput(true);
                                                     JSONObject b = new JSONObject();
                                                     b.put("printerId", pid);
-                                                    b.put("text", "ANDROPRINT NATIVE HUB TEST\nPrinter: " + pname + "\nStatus: OK\n\n");
+                                                    b.put("text", "ANDROPRINT NATIVE HUB TEST\nPrinter: " + pname + "\nTime: " + new java.util.Date() + "\nStatus: OK\n\n");
                                                     pc.getOutputStream().write(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                                                     final int code = pc.getResponseCode();
-                                                    runOnUiThread(() -> Toast.makeText(MainActivity.this,
-                                                            code < 300 ? "Test print sent to " + pname : "Print failed (" + code + ")",
-                                                            Toast.LENGTH_SHORT).show());
+                                                    runOnUiThread(() -> {
+                                                        btnPrint.setEnabled(true);
+                                                        btnPrint.setText("TEST PRINT");
+                                                        Toast.makeText(MainActivity.this,
+                                                                code < 300 ? "Test print sent to " + pname : "Print failed (" + code + ")",
+                                                                Toast.LENGTH_SHORT).show();
+                                                    });
                                                 } catch (Exception ex) {
-                                                    runOnUiThread(() -> Toast.makeText(MainActivity.this, ex.getMessage(), Toast.LENGTH_SHORT).show());
+                                                    runOnUiThread(() -> {
+                                                        btnPrint.setEnabled(true);
+                                                        btnPrint.setText("TEST PRINT");
+                                                        Toast.makeText(MainActivity.this, ex.getMessage(), Toast.LENGTH_SHORT).show();
+                                                    });
+                                                } finally {
+                                                    if (pc != null) pc.disconnect();
                                                 }
                                             }
                                         }).start();
                                     }
                                 });
-                                row.addView(btnPrint);
+                                btnRow.addView(btnPrint);
 
                                 Button btnDiag = new Button(MainActivity.this);
-                                btnDiag.setText("NLM");
-                                btnDiag.setTextSize(10);
+                                btnDiag.setText("NLM DIAG");
+                                btnDiag.setTextSize(11);
                                 btnDiag.setTextColor(0xFF0F172A);
                                 btnDiag.setBackgroundColor(0xFFE2E8F0);
-                                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                                dlp.setMargins(8, 0, 0, 0);
+                                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+                                dlp.setMargins(12, 0, 0, 0);
                                 btnDiag.setLayoutParams(dlp);
                                 btnDiag.setOnClickListener(v -> runNlmDiagnosisNative(pid, pname));
-                                row.addView(btnDiag);
+                                btnRow.addView(btnDiag);
 
+                                row.addView(btnRow);
                                 containerSavedPrinters.addView(row);
                             }
                         }

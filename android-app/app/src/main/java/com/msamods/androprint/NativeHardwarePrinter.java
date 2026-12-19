@@ -35,6 +35,8 @@ public class NativeHardwarePrinter {
 
     public static final String ACTION_USB_PERMISSION = "com.msamods.androprint.USB_PERMISSION";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+    private static final Object BT_LOCK = new Object();
+    private static final Object USB_LOCK = new Object();
 
     public static class HardwareDeviceInfo {
         public String id;
@@ -124,66 +126,94 @@ public class NativeHardwarePrinter {
     @SuppressLint("MissingPermission")
     public static String printBluetoothRaw(BluetoothDevice device, byte[] escPosBytes) {
         if (device == null) return "Bluetooth device is null";
-        BluetoothSocket socket = null;
-        try {
-            socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
-            socket.connect();
-            OutputStream os = socket.getOutputStream();
-            os.write(escPosBytes);
-            os.flush();
-            Thread.sleep(300);
-            return null; // null = success
-        } catch (Exception e) {
-            return e.getMessage();
-        } finally {
-            if (socket != null) {
-                try { socket.close(); } catch (Exception ignored) {}
+        synchronized (BT_LOCK) {
+            BluetoothSocket socket = null;
+            OutputStream os = null;
+            try {
+                try {
+                    socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+                    socket.connect();
+                } catch (Exception primaryEx) {
+                    if (socket != null) {
+                        try { socket.close(); } catch (Exception ignored) {}
+                    }
+                    try {
+                        socket = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+                        socket.connect();
+                    } catch (Exception insecureEx) {
+                        if (socket != null) {
+                            try { socket.close(); } catch (Exception ignored) {}
+                        }
+                        // Fallback RFCOMM channel 1 reflection for thermal printers
+                        socket = (BluetoothSocket) device.getClass()
+                                .getMethod("createRfcommSocket", int.class)
+                                .invoke(device, 1);
+                        socket.connect();
+                    }
+                }
+                os = socket.getOutputStream();
+                os.write(escPosBytes);
+                os.flush();
+                Thread.sleep(600);
+                return null; // null = success
+            } catch (Exception e) {
+                return "BT Print Error: " + e.getMessage();
+            } finally {
+                if (os != null) {
+                    try { os.close(); } catch (Exception ignored) {}
+                }
+                if (socket != null) {
+                    try { socket.close(); } catch (Exception ignored) {}
+                }
+                try { Thread.sleep(250); } catch (Exception ignored) {}
             }
         }
     }
 
     public static String printUsbRaw(Context ctx, UsbDevice device, byte[] escPosBytes) {
         if (device == null) return "USB device is null";
-        UsbManager usbManager = (UsbManager) ctx.getSystemService(Context.USB_SERVICE);
-        if (usbManager == null) return "UsbManager unavailable";
-        if (!usbManager.hasPermission(device)) {
-            requestUsbPermission(ctx, device);
-            return "USB permission requested. Tap allow and try again.";
-        }
+        synchronized (USB_LOCK) {
+            UsbManager usbManager = (UsbManager) ctx.getSystemService(Context.USB_SERVICE);
+            if (usbManager == null) return "UsbManager unavailable";
+            if (!usbManager.hasPermission(device)) {
+                requestUsbPermission(ctx, device);
+                return "USB permission requested. Tap allow and try again.";
+            }
 
-        UsbInterface targetIf = null;
-        UsbEndpoint targetEp = null;
+            UsbInterface targetIf = null;
+            UsbEndpoint targetEp = null;
 
-        for (int i = 0; i < device.getInterfaceCount(); i++) {
-            UsbInterface intf = device.getInterface(i);
-            for (int j = 0; j < intf.getEndpointCount(); j++) {
-                UsbEndpoint ep = intf.getEndpoint(j);
-                if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                    ep.getDirection() == UsbConstants.USB_DIR_OUT) {
-                    targetIf = intf;
-                    targetEp = ep;
-                    break;
+            for (int i = 0; i < device.getInterfaceCount(); i++) {
+                UsbInterface intf = device.getInterface(i);
+                for (int j = 0; j < intf.getEndpointCount(); j++) {
+                    UsbEndpoint ep = intf.getEndpoint(j);
+                    if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        ep.getDirection() == UsbConstants.USB_DIR_OUT) {
+                        targetIf = intf;
+                        targetEp = ep;
+                        break;
+                    }
                 }
+                if (targetEp != null) break;
             }
-            if (targetEp != null) break;
-        }
 
-        if (targetIf == null || targetEp == null) {
-            return "No USB Bulk-OUT endpoint found on device";
-        }
-
-        UsbDeviceConnection conn = usbManager.openDevice(device);
-        if (conn == null) return "Could not open USB connection";
-        try {
-            if (!conn.claimInterface(targetIf, true)) {
-                return "Failed to claim USB interface";
+            if (targetIf == null || targetEp == null) {
+                return "No USB Bulk-OUT endpoint found on device";
             }
-            int sent = conn.bulkTransfer(targetEp, escPosBytes, escPosBytes.length, 4000);
-            conn.releaseInterface(targetIf);
-            if (sent < 0) return "USB bulkTransfer failed (" + sent + ")";
-            return null; // success
-        } finally {
-            conn.close();
+
+            UsbDeviceConnection conn = usbManager.openDevice(device);
+            if (conn == null) return "Could not open USB connection";
+            try {
+                if (!conn.claimInterface(targetIf, true)) {
+                    return "Failed to claim USB interface";
+                }
+                int sent = conn.bulkTransfer(targetEp, escPosBytes, escPosBytes.length, 4000);
+                if (sent < 0) return "USB bulkTransfer failed (" + sent + ")";
+                return null; // success
+            } finally {
+                try { conn.releaseInterface(targetIf); } catch (Exception ignored) {}
+                try { conn.close(); } catch (Exception ignored) {}
+            }
         }
     }
 

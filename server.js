@@ -4035,9 +4035,15 @@ function dispatchToAndroidNativeBridge(printer, text) {
 async function executeLocalPrintV3(body = {}) {
   const targetRole = body.role || body.target || (body.printer && body.printer.role);
   const rawPrinterId = body.printerId || (body.printer && body.printer.printerId) || "auto";
-  const printer = await resolvePrinterForJob(rawPrinterId, targetRole);
+  let printer = (db && db.ready && rawPrinterId && rawPrinterId !== "auto") ? db.getPrinter(rawPrinterId) : null;
+  if (!printer) {
+    printer = await resolvePrinterForJob(rawPrinterId, targetRole);
+  }
   if (!printer) {
     return { success: false, error: "No active printer found or all printers disabled" };
+  }
+  if (!printer.connection && (printer.host || printer.ip)) {
+    printer.connection = { ip: printer.host || printer.ip, port: printer.port || 9100 };
   }
   if (printer.is_virtual || printer.connection_type === "virtual") {
     return virtualLab.simulatePrint(printer, body);
